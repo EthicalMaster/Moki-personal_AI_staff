@@ -1,0 +1,69 @@
+"""Storage contracts for workflow runs and ordered SSE events."""
+
+from datetime import datetime
+from typing import Any, Protocol
+
+from pydantic import BaseModel
+
+from app.api.schemas import EventType, RunEvent, RunStatus
+
+
+class RunNotFoundError(LookupError):
+    """Raised when an operation targets a non-existent run_id."""
+
+
+class RunRecord(BaseModel):
+    """Persisted run state owned by a specific principal."""
+
+    run_id: str
+    owner_id: str
+    message: str
+    status: RunStatus
+    created_at: datetime
+    updated_at: datetime
+    last_seq: int = 0
+
+
+class EventSubscriber(Protocol):
+    """Handle for receiving live run events from a RunStore subscription."""
+
+    async def wait_next(self, timeout: float) -> RunEvent | None:
+        """Wait up to ``timeout`` seconds for the next event, or None on timeout."""
+
+    @property
+    def overflowed(self) -> bool:
+        """True if the bounded live buffer filled and missed events need resync."""
+
+    def clear_overflow(self) -> None:
+        """Reset the overflow flag after resyncing from persisted events."""
+
+
+class RunStore(Protocol):
+    """Persistence interface for runs and ordered events (swappable for Supabase)."""
+
+    async def create_run(
+        self, *, owner_id: str, message: str, run_id: str | None = None
+    ) -> RunRecord:
+        """Create and persist a new run in queued status."""
+
+    async def get_run(self, run_id: str) -> RunRecord | None:
+        """Fetch a run by ID, or None if not found."""
+
+    async def update_run_status(self, run_id: str, status: RunStatus) -> RunRecord:
+        """Update and persist the run status."""
+
+    async def append_event(
+        self, run_id: str, event_type: EventType, data: dict[str, Any]
+    ) -> RunEvent:
+        """Persist an event with the next monotonic seq before notifying subscribers."""
+
+    async def list_events(self, run_id: str, after_seq: int = 0) -> list[RunEvent]:
+        """Return persisted events for ``run_id`` with ``seq > after_seq`` in order."""
+
+    async def subscribe(
+        self, run_id: str, after_seq: int = 0
+    ) -> tuple[RunRecord, list[RunEvent], EventSubscriber]:
+        """Atomically read missed events (> after_seq) and register a live subscriber."""
+
+    async def unsubscribe(self, run_id: str, subscriber: EventSubscriber) -> None:
+        """Remove a live subscriber and release its buffer."""
