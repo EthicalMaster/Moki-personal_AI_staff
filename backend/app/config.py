@@ -1,0 +1,50 @@
+"""Backend runtime configuration with fail-closed production guards."""
+
+from typing import Literal
+
+from pydantic import Field, SecretStr, model_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+AppEnv = Literal["local", "test", "staging", "production"]
+StorageBackend = Literal["memory", "supabase"]
+
+
+class Settings(BaseSettings):
+    """Typed application settings loaded from environment variables or .env."""
+
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    app_env: AppEnv = "production"
+    storage_backend: StorageBackend = "supabase"
+    allow_local_dev_auth: bool = False
+    cors_origins: list[str] = Field(default_factory=lambda: ["http://localhost:3000"])
+
+    sse_keepalive_seconds: float = Field(default=15.0, gt=0.0)
+    max_event_buffer_size: int = Field(default=256, ge=1)
+    max_message_length: int = Field(default=2000, ge=1)
+    synthetic_step_delay_seconds: float = Field(default=0.0, ge=0.0)
+
+    supabase_url: str | None = None
+    supabase_secret_key: SecretStr | None = None
+    google_api_key: SecretStr | None = None
+    groq_api_key: SecretStr | None = None
+
+    @model_validator(mode="after")
+    def validate_safety_guards(self) -> "Settings":
+        """Prevent local-only shortcuts and in-memory persistence outside local/test."""
+        if self.app_env not in ("local", "test"):
+            if self.allow_local_dev_auth:
+                raise ValueError(
+                    "allow_local_dev_auth is only permitted when app_env is 'local' or 'test'."
+                )
+            if self.storage_backend == "memory":
+                raise ValueError(
+                    "In-memory storage cannot be used outside 'local' or 'test' environments."
+                )
+        if any(origin.strip() == "*" for origin in self.cors_origins):
+            raise ValueError("Wildcard CORS origin '*' is not permitted.")
+        return self

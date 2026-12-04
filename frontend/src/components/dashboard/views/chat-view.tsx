@@ -2,12 +2,125 @@
 
 import Image from 'next/image'
 import { useEffect, useRef } from 'react'
-import { RotateCcw } from 'lucide-react'
+import { AlertCircle, AlertTriangle, CalendarClock, CheckCircle2, Info, RotateCcw, Sparkles } from 'lucide-react'
 import { agentById } from '@/lib/moki-data'
 import { MokiMark } from '@/components/moki-logo'
+import type { ProposedSlot, RunEvent, RunStatus } from '@/workflow/types'
 import { useMoki } from '../moki-store'
 import { AskMokiInput } from '../ask-moki-input'
 import { AgentAvatar, AgentPill, PageHeader } from '../shared'
+
+const STATUS_LABELS: Record<RunStatus, { label: string; className: string }> = {
+  queued: { label: 'Queued', className: 'bg-muted text-plum-soft' },
+  running: { label: 'Running', className: 'bg-lavender/60 text-plum' },
+  awaiting_approval: { label: 'Awaiting approval', className: 'bg-butter text-plum' },
+  completed: { label: 'Completed', className: 'bg-mint text-plum' },
+  failed: { label: 'Failed', className: 'bg-peach text-plum' },
+}
+
+function formatProposedSlot(slot?: ProposedSlot): string | null {
+  if (!slot) return null
+  const day = typeof slot.day === 'string' ? slot.day.trim() : ''
+  const start = typeof slot.start === 'string' ? slot.start.trim() : ''
+  const duration = typeof slot.duration_minutes === 'number' ? `${slot.duration_minutes} min` : ''
+  const timezone = typeof slot.timezone === 'string' ? slot.timezone.trim() : ''
+
+  const dateTime = [day, start ? `at ${start}` : ''].filter(Boolean).join(' ')
+  const meta = [duration, timezone].filter(Boolean).join(' · ')
+  if (!dateTime && !meta) return null
+  return meta ? `${dateTime || 'Proposed slot'} (${meta})` : dateTime
+}
+
+function RunEventItem({ event }: { event: RunEvent }) {
+  const { seq, type, data } = event
+
+  if (type === 'change_understood') {
+    const summary = typeof data.summary === 'string' && data.summary.trim() ? data.summary : 'Schedule change understood.'
+    return (
+      <li className="flex gap-2.5 rounded-xl bg-ivory px-3.5 py-2.5 text-sm text-plum">
+        <Sparkles className="mt-0.5 size-4 shrink-0 text-[#8f78e8]" aria-hidden="true" />
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-medium">Change understood</span>
+            <span className="font-mono text-[11px] text-plum-soft">#{seq}</span>
+          </div>
+          <p className="mt-0.5 text-plum/90">{summary}</p>
+        </div>
+      </li>
+    )
+  }
+
+  if (type === 'conflict_found') {
+    const reason = typeof data.reason === 'string' && data.reason.trim() ? data.reason : 'Scheduling conflict detected.'
+    const taskId = typeof data.task_id === 'string' && data.task_id.trim() ? data.task_id : null
+    return (
+      <li className="flex gap-2.5 rounded-xl border border-[#f5a68f]/60 bg-peach/35 px-3.5 py-2.5 text-sm text-plum">
+        <AlertTriangle className="mt-0.5 size-4 shrink-0 text-[#c2410c]" aria-hidden="true" />
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-medium">Conflict found{taskId ? ` (${taskId})` : ''}</span>
+            <span className="font-mono text-[11px] text-plum-soft">#{seq}</span>
+          </div>
+          <p className="mt-0.5 text-plum/90">{reason}</p>
+        </div>
+      </li>
+    )
+  }
+
+  if (type === 'proposal_ready') {
+    const slotText = formatProposedSlot(data.proposed_slot)
+    const taskId = typeof data.task_id === 'string' && data.task_id.trim() ? data.task_id : null
+    return (
+      <li className="flex gap-2.5 rounded-xl border border-lavender-deep/60 bg-lavender/40 px-3.5 py-2.5 text-sm text-plum">
+        <CalendarClock className="mt-0.5 size-4 shrink-0 text-plum" aria-hidden="true" />
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-medium">Proposal ready — awaiting approval</span>
+            <span className="font-mono text-[11px] text-plum-soft">#{seq}</span>
+          </div>
+          {slotText && (
+            <p className="mt-1 font-medium text-plum">
+              Proposed time{taskId ? ` for ${taskId}` : ''}: {slotText}
+            </p>
+          )}
+          <p className="mt-0.5 text-xs text-plum-soft">
+            Awaiting your approval — no calendar changes have been applied.
+          </p>
+        </div>
+      </li>
+    )
+  }
+
+  if (type === 'plan_saved') {
+    const summary = typeof data.summary === 'string' && data.summary.trim() ? data.summary : 'Plan saved.'
+    return (
+      <li className="flex gap-2.5 rounded-xl bg-mint/45 px-3.5 py-2.5 text-sm text-plum">
+        <CheckCircle2 className="mt-0.5 size-4 shrink-0 text-[#2f7d57]" aria-hidden="true" />
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-medium">Plan saved</span>
+            <span className="font-mono text-[11px] text-plum-soft">#{seq}</span>
+          </div>
+          <p className="mt-0.5 text-plum/90">{summary}</p>
+        </div>
+      </li>
+    )
+  }
+
+  const reason = typeof data.reason === 'string' && data.reason.trim() ? data.reason : 'Run execution failed.'
+  return (
+    <li className="flex gap-2.5 rounded-xl border border-destructive/30 bg-peach/40 px-3.5 py-2.5 text-sm text-plum">
+      <AlertCircle className="mt-0.5 size-4 shrink-0 text-destructive" aria-hidden="true" />
+      <div className="min-w-0 flex-1">
+        <div className="flex items-center justify-between gap-2">
+          <span className="font-medium">Run failed</span>
+          <span className="font-mono text-[11px] text-plum-soft">#{seq}</span>
+        </div>
+        <p className="mt-0.5 text-plum/90">{reason}</p>
+      </div>
+    </li>
+  )
+}
 
 export function ChatView() {
   const { messages, thinking, sendMessage, clearChat } = useMoki()
@@ -16,7 +129,7 @@ export function ChatView() {
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })
-  }, [messages.length, thinking])
+  }, [messages, thinking])
 
   return (
     <div className="flex min-h-[calc(100dvh-8rem)] flex-col">
@@ -49,24 +162,66 @@ export function ChatView() {
           </div>
         ) : (
           <ol className="flex flex-col gap-5">
-            {messages.map((m) =>
-              m.role === 'user' ? (
-                <li key={m.id} className="flex animate-pop-in justify-end">
-                  <p className="max-w-[85%] rounded-[1.5rem] rounded-br-md bg-plum px-5 py-3 text-ivory sm:max-w-[70%]">{m.text}</p>
-                </li>
-              ) : (
+            {messages.map((m) => {
+              if (m.role === 'user') {
+                return (
+                  <li key={m.id} className="flex animate-pop-in justify-end">
+                    <p className="max-w-[85%] rounded-[1.5rem] rounded-br-md bg-plum px-5 py-3 text-ivory sm:max-w-[70%]">{m.text}</p>
+                  </li>
+                )
+              }
+
+              const orderedEvents = [...(m.events ?? [])].sort((a, b) => a.seq - b.seq)
+              const statusBadge = m.runStatus ? STATUS_LABELS[m.runStatus] : null
+              const showBodyText = Boolean(m.text) && !(m.error && orderedEvents.length === 0 && m.text === 'Starting workflow run…')
+
+              return (
                 <li key={m.id} className="flex animate-pop-in gap-3">
                   <MokiMark className="mt-1 size-9 shrink-0" />
                   <div className="max-w-[90%] rounded-[1.5rem] rounded-tl-md border border-border bg-white px-5 py-4 shadow-soft sm:max-w-[75%]">
-                    {m.agents && (
-                      <div className="mb-3 flex flex-wrap gap-1.5">
-                        {m.agents.map((a) => (
-                          <AgentPill key={a} id={a} />
-                        ))}
+                    {(m.agents || statusBadge || m.runId) && (
+                      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                        {m.agents && (
+                          <div className="flex flex-wrap gap-1.5">
+                            {m.agents.map((a) => (
+                              <AgentPill key={a} id={a} />
+                            ))}
+                          </div>
+                        )}
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {statusBadge && (
+                            <span className={`rounded-full px-2.5 py-0.5 text-xs font-medium ${statusBadge.className}`}>
+                              {statusBadge.label}
+                            </span>
+                          )}
+                          {m.runId && (
+                            <span className="font-mono text-[11px] text-plum-soft">{m.runId}</span>
+                          )}
+                        </div>
                       </div>
                     )}
-                    <p className="leading-relaxed text-plum">{m.text}</p>
-                    {m.bullets && (
+
+                    {m.isSyntheticPreview && (
+                      <div
+                        role="note"
+                        className="mb-3 flex items-center gap-2 rounded-xl border border-[#e7c454] bg-butter/70 px-3 py-2 text-xs font-medium text-plum"
+                      >
+                        <Info className="size-4 shrink-0 text-plum" aria-hidden="true" />
+                        <span>Synthetic preview — no calendar changes made</span>
+                      </div>
+                    )}
+
+                    {showBodyText && <p className="leading-relaxed text-plum">{m.text}</p>}
+
+                    {orderedEvents.length > 0 && (
+                      <ul className="mt-3 flex flex-col gap-2" aria-label="Workflow run events">
+                        {orderedEvents.map((evt) => (
+                          <RunEventItem key={`${evt.run_id}-${evt.seq}`} event={evt} />
+                        ))}
+                      </ul>
+                    )}
+
+                    {m.bullets && m.bullets.length > 0 && (
                       <ul className="mt-3 flex flex-col gap-2">
                         {m.bullets.map((b) => (
                           <li key={b} className="flex gap-2.5 rounded-xl bg-ivory px-3 py-2 text-sm text-plum">
@@ -76,18 +231,49 @@ export function ChatView() {
                         ))}
                       </ul>
                     )}
-                    <div className="mt-4 flex flex-wrap gap-2">
-                      <button type="button" className="rounded-full bg-mint px-3 py-1.5 text-xs font-medium text-plum transition-transform hover:-translate-y-0.5">
-                        Looks good
-                      </button>
-                      <button type="button" className="rounded-full bg-muted px-3 py-1.5 text-xs font-medium text-plum transition-transform hover:-translate-y-0.5">
-                        Tweak it
-                      </button>
+
+                    {m.error && (
+                      <div
+                        role="alert"
+                        className="mt-3 flex items-start gap-2.5 rounded-xl border border-destructive/30 bg-peach/35 px-3.5 py-2.5 text-sm text-plum"
+                      >
+                        <AlertCircle className="mt-0.5 size-4 shrink-0 text-destructive" aria-hidden="true" />
+                        <div>
+                          <p className="font-medium text-plum">Request failed</p>
+                          <p className="mt-0.5 text-plum/90">{m.error}</p>
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="mt-4 flex flex-col gap-1.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          disabled
+                          aria-disabled="true"
+                          title="Unavailable until an approval endpoint is implemented"
+                          className="cursor-not-allowed rounded-full bg-mint/60 px-3 py-1.5 text-xs font-medium text-plum/60"
+                        >
+                          Looks good (unavailable)
+                        </button>
+                        <button
+                          type="button"
+                          disabled
+                          aria-disabled="true"
+                          title="Unavailable until an approval endpoint is implemented"
+                          className="cursor-not-allowed rounded-full bg-muted/70 px-3 py-1.5 text-xs font-medium text-plum/60"
+                        >
+                          Tweak it (unavailable)
+                        </button>
+                      </div>
+                      <p className="text-xs text-plum-soft">
+                        Approval actions are unavailable until an approval endpoint is implemented.
+                      </p>
                     </div>
                   </div>
                 </li>
-              ),
-            )}
+              )
+            })}
             {thinking && (
               <li className="flex animate-pop-in gap-3">
                 <MokiMark className="mt-1 size-9 shrink-0" />

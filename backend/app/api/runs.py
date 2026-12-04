@@ -1,0 +1,165 @@
+"""API routes for creating workflow runs and streaming run events over SSE."""
+
+from collections.abc import AsyncIterator
+
+from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
+from fastapi.responses import StreamingResponse
+
+from app.api.deps import get_current_principal, get_runner, get_settings, get_store
+from app.api.runner import RunRunner
+from app.api.schemas import (
+    TERMINAL_RUN_STATUSES,
+    CreateRunRequest,
+    CreateRunResponse,
+    ErrorResponse,
+    RunEvent,
+)
+from app.config import Settings
+from app.security import Principal
+from app.storage.interfaces import RunNotFoundError, RunStore
+
+router = APIRouter(prefix="/runs", tags=["runs"])
+
+
+def _parse_last_event_id(raw_value: str | None) -> int:
+    if raw_value is None or raw_value.strip() == "":
+        return 0
+    cleaned = raw_value.strip()
+    if not cleaned.isdigit():
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Last-Event-ID header must be a non-negative integer.",
+        )
+    return int(cleaned)
+
+
+def _format_sse_event(event: RunEvent) -> str:
+    return f"id: {event.seq}\nevent: {event.type}\ndata: {event.model_dump_json()}\n\n"
+
+
+@router.post(
+    "",
+    status_code=status.HTTP_201_CREATED,
+    response_model=CreateRunResponse,
+    responses={
+        401: {"model": ErrorResponse},
+        422: {"model": ErrorResponse},
+        503: {"model": ErrorResponse},
+    },
+)
+async def create_run(
+    payload: CreateRunRequest,
+    principal: Principal = Depends(get_current_principal),
+    store: RunStore = Depends(get_store),
+    runner: RunRunner = Depends(get_runner),
+    settings: Settings = Depends(get_settings),
+) -> CreateRunResponse:
+    """Create a workflow run owned by the caller and start execution."""
+    if len(payload.message) > settings.max_message_length:
+        raise HTTPException(
+            status_code=getattr(status, "HTTP_422_UNPROCESSABLE_CONTENT", 422),
+            detail=f"message exceeds maximum length of {settings.max_message_length} characters.",
+        )
+
+    record = await store.create_run(owner_id=principal.user_id, message=payload.message)
+    await runner.start(record.run_id, record.message)
+    return CreateRunResponse(
+        run_id=record.run_id,
+        status=record.status,
+        created_at=record.created_at,
+    )
+
+
+@router.get(
+    "/{run_id}/events",
+    responses={
+        400: {"model": ErrorResponse},
+        401: {"model": ErrorResponse},
+        403: {"model": ErrorResponse},
+        404: {"model": ErrorResponse},
+        503: {"model": ErrorResponse},
+    },
+)
+async def stream_run_events(
+    run_id: str,
+    request: Request,
+    last_event_id: str | None = Header(default=None, alias="Last-Event-ID"),
+    principal: Principal = Depends(get_current_principal),
+    store: RunStore = Depends(get_store),
+    settings: Settings = Depends(get_settings),
+) -> StreamingResponse:
+    """Stream ordered SSE events for ``run_id``, replaying missed events on reconnect."""
+    after_seq = _parse_last_event_id(last_event_id)
+
+    try:
+        record, missed_events, subscriber = await store.subscribe(
+            run_id, after_seq=after_seq
+        )
+    except RunNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Run '{run_id}' was not found.",
+        ) from exc
+
+    if record.owner_id != principal.user_id:
+        await store.unsubscribe(run_id, subscriber)
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You do not have permission to access this run.",
+        )
+
+    async def event_stream() -> AsyncIterator[str]:
+        last_sent_seq = after_seq
+        try:
+            for event in missed_events:
+                if event.seq > last_sent_seq:
+                    yield _format_sse_event(event)
+                    last_sent_seq = event.seq
+
+            if record.status in TERMINAL_RUN_STATUSES:
+                return
+
+            while not await request.is_disconnected():
+                if subscriber.overflowed:
+                    subscriber.clear_overflow()
+                    resynced = await store.list_events(run_id, after_seq=last_sent_seq)
+                    for event in resynced:
+                        if event.seq > last_sent_seq:
+                            yield _format_sse_event(event)
+                            last_sent_seq = event.seq
+
+                next_event = await subscriber.wait_next(
+                    timeout=settings.sse_keepalive_seconds
+                )
+                if next_event is not None:
+                    if next_event.seq > last_sent_seq:
+                        yield _format_sse_event(next_event)
+                        last_sent_seq = next_event.seq
+                        if next_event.type in ("plan_saved", "run_failed"):
+                            return
+                else:
+                    current = await store.get_run(run_id)
+                    if current is not None and current.status in TERMINAL_RUN_STATUSES:
+                        trailing = await store.list_events(
+                            run_id, after_seq=last_sent_seq
+                        )
+                        for event in trailing:
+                            if event.seq > last_sent_seq:
+                                yield _format_sse_event(event)
+                                last_sent_seq = event.seq
+                        return
+                    if await request.is_disconnected():
+                        return
+                    yield ": keepalive\n\n"
+        finally:
+            await store.unsubscribe(run_id, subscriber)
+
+    return StreamingResponse(
+        event_stream(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
