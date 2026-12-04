@@ -60,9 +60,15 @@ def test_other_owner_cannot_stream_run_events(client: TestClient) -> None:
     assert forbidden.json()["error"]["code"] == "forbidden"
 
 
-def test_production_rejects_local_dev_auth_and_memory_storage() -> None:
+def test_production_rejects_local_dev_auth_and_memory_storage(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for var in ("APP_ENV", "STORAGE_BACKEND", "ALLOW_LOCAL_DEV_AUTH", "CORS_ORIGINS"):
+        monkeypatch.delenv(var, raising=False)
+
     with pytest.raises(ValidationError):
         Settings(
+            _env_file=None,
             app_env="production",
             storage_backend="supabase",
             allow_local_dev_auth=True,
@@ -70,6 +76,7 @@ def test_production_rejects_local_dev_auth_and_memory_storage() -> None:
 
     with pytest.raises(ValidationError):
         Settings(
+            _env_file=None,
             app_env="production",
             storage_backend="memory",
             allow_local_dev_auth=False,
@@ -77,14 +84,24 @@ def test_production_rejects_local_dev_auth_and_memory_storage() -> None:
 
     with pytest.raises(ValidationError):
         Settings(
+            _env_file=None,
             app_env="local",
             storage_backend="memory",
             cors_origins=["*"],
         )
 
 
-def test_production_fails_closed_when_auth_provider_not_configured() -> None:
-    prod_settings = Settings(app_env="production", storage_backend="supabase")
+def test_production_fails_closed_when_auth_provider_not_configured(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for var in ("APP_ENV", "STORAGE_BACKEND", "ALLOW_LOCAL_DEV_AUTH", "CORS_ORIGINS"):
+        monkeypatch.delenv(var, raising=False)
+
+    prod_settings = Settings(
+        _env_file=None,
+        app_env="production",
+        storage_backend="supabase",
+    )
     app = create_app(settings=prod_settings, store=InMemoryRunStore())
     with TestClient(app) as prod_client:
         no_auth = prod_client.post("/runs", json={"message": "Move review"})

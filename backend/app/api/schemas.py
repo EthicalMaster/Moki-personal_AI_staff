@@ -7,6 +7,8 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 RunStatus = Literal["queued", "running", "awaiting_approval", "completed", "failed"]
 
+ApprovalDecision = Literal["approve", "reject"]
+
 EventType = Literal[
     "change_understood",
     "conflict_found",
@@ -40,6 +42,33 @@ class CreateRunResponse(BaseModel):
     run_id: str
     status: RunStatus
     created_at: datetime
+
+
+class ApprovalRequest(BaseModel):
+    """Payload to approve or reject a specific pending proposal."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    proposal_id: str = Field(..., min_length=1, max_length=128)
+    decision: ApprovalDecision
+
+    @field_validator("proposal_id")
+    @classmethod
+    def validate_proposal_id(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("proposal_id must not be blank")
+        return cleaned
+
+
+class ApprovalResponse(BaseModel):
+    """Response returned when a proposal decision is recorded or replayed."""
+
+    run_id: str
+    proposal_id: str
+    decision: ApprovalDecision
+    status: RunStatus
+    idempotent_replay: bool = False
 
 
 class RunEvent(BaseModel):

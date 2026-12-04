@@ -5,8 +5,8 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import uuid4
 
-from app.api.schemas import EventType, RunEvent, RunStatus
-from app.storage.interfaces import RunNotFoundError, RunRecord
+from app.api.schemas import ApprovalDecision, EventType, RunEvent, RunStatus
+from app.storage.interfaces import ApprovalConflictError, RunNotFoundError, RunRecord
 
 
 class InMemoryEventSubscriber:
@@ -77,24 +77,169 @@ class InMemoryRunStore:
             record = self._runs.get(run_id)
             return record.model_copy() if record is not None else None
 
-    async def update_run_status(self, run_id: str, status: RunStatus) -> RunRecord:
+    async def update_run_status(
+        self,
+        run_id: str,
+        status: RunStatus,
+        *,
+        approval_claim_generation: int | None = None,
+    ) -> RunRecord:
         async with self._lock:
             record = self._runs.get(run_id)
             if record is None:
                 raise RunNotFoundError(f"Run {run_id!r} not found.")
+            if record.status in ("completed", "failed"):
+                if record.status == status:
+                    return record.model_copy()
+                raise ApprovalConflictError(
+                    f"Run {run_id!r} is already in terminal status {record.status!r}."
+                )
+            if (
+                approval_claim_generation is not None
+                and record.approval_claim_generation != approval_claim_generation
+            ):
+                raise ApprovalConflictError(
+                    f"Stale approval claim generation {approval_claim_generation} for run {run_id!r}."
+                )
+            if (
+                record.approval_decision is not None
+                and approval_claim_generation is None
+            ):
+                raise ApprovalConflictError(
+                    f"Approval claim generation is required for run {run_id!r}."
+                )
             updated = record.model_copy(
                 update={"status": status, "updated_at": datetime.now(UTC)}
             )
             self._runs[run_id] = updated
             return updated.model_copy()
 
+    async def record_approval(
+        self,
+        run_id: str,
+        *,
+        proposal_id: str,
+        decision: ApprovalDecision,
+        claim_ttl_seconds: float = 30.0,
+    ) -> tuple[RunRecord, bool]:
+        async with self._lock:
+            record = self._runs.get(run_id)
+            if record is None:
+                raise RunNotFoundError(f"Run {run_id!r} not found.")
+
+            now = datetime.now(UTC)
+            if record.approval_decision is not None:
+                if (
+                    record.approved_proposal_id == proposal_id
+                    and record.approval_decision == decision
+                ):
+                    if record.status == "running" and (
+                        record.approval_claimed_at is None
+                        or (now - record.approval_claimed_at).total_seconds()
+                        >= max(claim_ttl_seconds, 0.0)
+                    ):
+                        reclaimed = record.model_copy(
+                            update={
+                                "approval_claimed_at": now,
+                                "approval_claim_generation": record.approval_claim_generation + 1,
+                                "updated_at": now,
+                            }
+                        )
+                        self._runs[run_id] = reclaimed
+                        return reclaimed.model_copy(), False
+                    return record.model_copy(), True
+                if record.approved_proposal_id == proposal_id:
+                    raise ApprovalConflictError(
+                        f"Proposal '{proposal_id}' already has a '{record.approval_decision}' decision."
+                    )
+                raise ApprovalConflictError(
+                    f"Run '{run_id}' already recorded a decision for proposal '{record.approved_proposal_id}'."
+                )
+
+            if record.status != "awaiting_approval":
+                raise ApprovalConflictError(
+                    f"Run '{run_id}' is in '{record.status}' status and is not awaiting approval."
+                )
+
+            if (
+                record.current_proposal_id is None
+                or record.current_proposal_id != proposal_id
+            ):
+                raise ApprovalConflictError(
+                    f"Proposal '{proposal_id}' does not match the active proposal for run '{run_id}'."
+                )
+
+            updated = record.model_copy(
+                update={
+                    "status": "running",
+                    "approved_proposal_id": proposal_id,
+                    "approval_decision": decision,
+                    "approval_claimed_at": now,
+                    "approval_claim_generation": record.approval_claim_generation + 1,
+                    "updated_at": now,
+                }
+            )
+            self._runs[run_id] = updated
+            return updated.model_copy(), False
+
     async def append_event(
-        self, run_id: str, event_type: EventType, data: dict[str, Any]
+        self,
+        run_id: str,
+        event_type: EventType,
+        data: dict[str, Any],
+        *,
+        approval_claim_generation: int | None = None,
     ) -> RunEvent:
         async with self._lock:
             record = self._runs.get(run_id)
             if record is None:
                 raise RunNotFoundError(f"Run {run_id!r} not found.")
+            if record.status in ("completed", "failed"):
+                raise ApprovalConflictError(
+                    f"Run {run_id!r} is already in terminal status {record.status!r}."
+                )
+            if (
+                approval_claim_generation is not None
+                and record.approval_claim_generation != approval_claim_generation
+            ):
+                raise ApprovalConflictError(
+                    f"Stale approval claim generation {approval_claim_generation} for run {run_id!r}."
+                )
+            if (
+                record.approval_decision is not None
+                and approval_claim_generation is None
+            ):
+                raise ApprovalConflictError(
+                    f"Approval claim generation is required for run {run_id!r}."
+                )
+
+            raw_proposal_id = data.get("proposal_id")
+            proposal_id = raw_proposal_id.strip() if isinstance(raw_proposal_id, str) else ""
+
+            if event_type == "proposal_ready" and not proposal_id:
+                raise ApprovalConflictError(
+                    f"proposal_ready requires a non-empty proposal_id for run {run_id!r}."
+                )
+
+            if event_type in ("plan_saved", "run_failed"):
+                if record.approval_decision is not None:
+                    if not proposal_id:
+                        raise ApprovalConflictError(
+                            f"{event_type} requires a non-empty proposal_id for run {run_id!r}."
+                        )
+                    if record.approved_proposal_id != proposal_id:
+                        raise ApprovalConflictError(
+                            f"Proposal {proposal_id!r} does not match approved proposal {record.approved_proposal_id!r}."
+                        )
+                if proposal_id and any(
+                    e.type in ("plan_saved", "run_failed")
+                    and e.data.get("proposal_id") == proposal_id
+                    for e in self._events[run_id]
+                ):
+                    raise ApprovalConflictError(
+                        f"Terminal event already recorded for proposal {proposal_id!r}."
+                    )
+
             next_seq = record.last_seq + 1
             event = RunEvent(
                 run_id=run_id,
@@ -104,9 +249,23 @@ class InMemoryRunStore:
             )
             # Persist before publishing to live subscribers.
             self._events[run_id].append(event)
-            self._runs[run_id] = record.model_copy(
-                update={"last_seq": next_seq, "updated_at": datetime.now(UTC)}
-            )
+            record_updates: dict[str, Any] = {
+                "last_seq": next_seq,
+                "updated_at": datetime.now(UTC),
+            }
+            if event_type == "proposal_ready":
+                record_updates["status"] = "awaiting_approval"
+                if proposal_id:
+                    record_updates["current_proposal_id"] = proposal_id
+                    record_updates["approved_proposal_id"] = None
+                    record_updates["approval_decision"] = None
+                    record_updates["approval_claimed_at"] = None
+            elif event_type == "plan_saved":
+                record_updates["status"] = "completed"
+            elif event_type == "run_failed":
+                record_updates["status"] = "failed"
+
+            self._runs[run_id] = record.model_copy(update=record_updates)
             subscribers = list(self._subscribers.get(run_id, ()))
 
         for subscriber in subscribers:

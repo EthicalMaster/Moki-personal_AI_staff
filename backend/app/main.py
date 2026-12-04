@@ -17,6 +17,7 @@ from app.config import Settings
 from app.security import SecurityHeadersMiddleware, TokenVerifier, build_token_verifier
 from app.storage.interfaces import RunStore
 from app.storage.memory import InMemoryRunStore
+from app.storage.supabase import SupabaseRunStore
 
 logger = logging.getLogger(__name__)
 
@@ -27,6 +28,7 @@ _STATUS_CODE_MAP: dict[int, str] = {
     status.HTTP_401_UNAUTHORIZED: "unauthorized",
     status.HTTP_403_FORBIDDEN: "forbidden",
     status.HTTP_404_NOT_FOUND: "not_found",
+    status.HTTP_409_CONFLICT: "conflict",
     _HTTP_422: "validation_error",
     status.HTTP_503_SERVICE_UNAVAILABLE: "service_unavailable",
 }
@@ -35,8 +37,14 @@ _STATUS_CODE_MAP: dict[int, str] = {
 def _build_store(settings: Settings) -> RunStore:
     if settings.storage_backend == "memory":
         return InMemoryRunStore(max_buffer_size=settings.max_event_buffer_size)
-    raise NotImplementedError(
-        "Supabase storage backend is not yet implemented; use STORAGE_BACKEND=memory in local/test."
+    if not settings.supabase_url or settings.supabase_secret_key is None:
+        raise ValueError(
+            "SUPABASE_URL and SUPABASE_SECRET_KEY must be configured when STORAGE_BACKEND=supabase."
+        )
+    return SupabaseRunStore(
+        supabase_url=settings.supabase_url,
+        supabase_secret_key=settings.supabase_secret_key.get_secret_value(),
+        max_buffer_size=settings.max_event_buffer_size,
     )
 
 
@@ -58,6 +66,12 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+        logger.info(
+            "MOKI backend starting (env=%s, storage=%s, store=%s)",
+            resolved_settings.app_env,
+            resolved_settings.storage_backend,
+            type(resolved_store).__name__,
+        )
         try:
             yield
         finally:

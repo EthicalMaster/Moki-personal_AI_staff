@@ -11,6 +11,7 @@ from app.main import create_app
 def test_settings() -> Settings:
     """Explicit test-environment settings with fast SSE keepalives."""
     return Settings(
+        _env_file=None,
         app_env="test",
         storage_backend="memory",
         allow_local_dev_auth=True,
