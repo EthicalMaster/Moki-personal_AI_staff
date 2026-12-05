@@ -5,11 +5,15 @@ from typing import Any, Protocol
 
 from pydantic import BaseModel
 
-from app.api.schemas import EventType, RunEvent, RunStatus
+from app.api.schemas import ApprovalDecision, EventType, RunEvent, RunStatus
 
 
 class RunNotFoundError(LookupError):
     """Raised when an operation targets a non-existent run_id."""
+
+
+class ApprovalConflictError(ValueError):
+    """Raised when an approval request conflicts with run state or prior decision."""
 
 
 class RunRecord(BaseModel):
@@ -22,6 +26,11 @@ class RunRecord(BaseModel):
     created_at: datetime
     updated_at: datetime
     last_seq: int = 0
+    current_proposal_id: str | None = None
+    approved_proposal_id: str | None = None
+    approval_decision: ApprovalDecision | None = None
+    approval_claimed_at: datetime | None = None
+    approval_claim_generation: int = 0
 
 
 class EventSubscriber(Protocol):
@@ -49,11 +58,38 @@ class RunStore(Protocol):
     async def get_run(self, run_id: str) -> RunRecord | None:
         """Fetch a run by ID, or None if not found."""
 
-    async def update_run_status(self, run_id: str, status: RunStatus) -> RunRecord:
+    async def update_run_status(
+        self,
+        run_id: str,
+        status: RunStatus,
+        *,
+        approval_claim_generation: int | None = None,
+    ) -> RunRecord:
         """Update and persist the run status."""
 
+    async def record_approval(
+        self,
+        run_id: str,
+        *,
+        proposal_id: str,
+        decision: ApprovalDecision,
+        claim_ttl_seconds: float = 30.0,
+    ) -> tuple[RunRecord, bool]:
+        """Atomically record a proposal decision or detect an idempotent replay.
+
+        Returns ``(record, idempotent_replay)``.
+        Raises ``RunNotFoundError`` if ``run_id`` is missing, or
+        ``ApprovalConflictError`` on invalid state, proposal mismatch, or
+        conflicting duplicate decision.
+        """
+
     async def append_event(
-        self, run_id: str, event_type: EventType, data: dict[str, Any]
+        self,
+        run_id: str,
+        event_type: EventType,
+        data: dict[str, Any],
+        *,
+        approval_claim_generation: int | None = None,
     ) -> RunEvent:
         """Persist an event with the next monotonic seq before notifying subscribers."""
 

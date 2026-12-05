@@ -4,7 +4,8 @@ import asyncio
 import logging
 from typing import Protocol
 
-from app.storage.interfaces import RunStore
+from app.api.schemas import ApprovalDecision
+from app.storage.interfaces import ApprovalConflictError, RunStore
 
 logger = logging.getLogger(__name__)
 
@@ -18,6 +19,16 @@ class RunRunner(Protocol):
 
     async def start(self, run_id: str, message: str) -> None:
         """Schedule or start execution for ``run_id``."""
+
+    async def handle_approval(
+        self,
+        run_id: str,
+        *,
+        proposal_id: str,
+        decision: ApprovalDecision,
+        approval_claim_generation: int | None = None,
+    ) -> None:
+        """Process an approval or rejection decision for a pending proposal."""
 
     async def shutdown(self) -> None:
         """Cancel and await any background tasks during server shutdown."""
@@ -95,9 +106,11 @@ class SyntheticDemoRunner:
                     "requires_approval": True,
                 },
             )
-            await self._store.update_run_status(run_id, "awaiting_approval")
         except asyncio.CancelledError:
             raise
+        except ApprovalConflictError:
+            logger.warning("Stale or conflicting approval write ignored for run_id=%s", run_id)
+            return
         except Exception:
             logger.exception("Synthetic runner failed for run_id=%s", run_id)
             try:
@@ -111,6 +124,74 @@ class SyntheticDemoRunner:
                     },
                 )
                 await self._store.update_run_status(run_id, "failed")
+            except Exception:
+                logger.exception("Failed to record run_failed for run_id=%s", run_id)
+
+    async def handle_approval(
+        self,
+        run_id: str,
+        *,
+        proposal_id: str,
+        decision: ApprovalDecision,
+        approval_claim_generation: int | None = None,
+    ) -> None:
+        try:
+            await self._pause()
+            if decision == "approve":
+                await self._store.append_event(
+                    run_id,
+                    "plan_saved",
+                    {
+                        "synthetic": True,
+                        "label": "synthetic-stub",
+                        "proposal_id": proposal_id,
+                        "task_id": "prep-01",
+                        "saved_slot": {
+                            "timezone": "Asia/Kolkata",
+                            "day": "Wednesday",
+                            "start": "17:00",
+                            "duration_minutes": 60,
+                        },
+                        "summary": (
+                            "Synthetic preview confirmed: preparation session moved to "
+                            "Wednesday at 17:00 (Asia/Kolkata). No real calendar changes were made."
+                        ),
+                    },
+                    approval_claim_generation=approval_claim_generation,
+                )
+            else:
+                await self._store.append_event(
+                    run_id,
+                    "run_failed",
+                    {
+                        "synthetic": True,
+                        "label": "synthetic-stub",
+                        "proposal_id": proposal_id,
+                        "task_id": "prep-01",
+                        "decision": "reject",
+                        "reason": "Proposal rejected by user; no calendar changes made.",
+                    },
+                    approval_claim_generation=approval_claim_generation,
+                )
+        except asyncio.CancelledError:
+            raise
+        except ApprovalConflictError:
+            logger.warning("Stale or conflicting approval write ignored for run_id=%s", run_id)
+            return
+        except Exception:
+            logger.exception("Synthetic approval handling failed for run_id=%s", run_id)
+            try:
+                await self._store.append_event(
+                    run_id,
+                    "run_failed",
+                    {
+                        "synthetic": True,
+                        "label": "synthetic-stub",
+                        "proposal_id": proposal_id,
+                        "reason": "Approval processing failed.",
+                    },
+                    approval_claim_generation=approval_claim_generation,
+                )
             except Exception:
                 logger.exception("Failed to record run_failed for run_id=%s", run_id)
 

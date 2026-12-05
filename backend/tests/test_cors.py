@@ -2,7 +2,8 @@
 
 from fastapi.testclient import TestClient
 
-from app.asgi import app as asgi_app
+from app.config import Settings
+from app.main import create_app
 
 
 def test_cors_preflight_allows_local_frontend_for_create_run(client: TestClient) -> None:
@@ -54,8 +55,11 @@ def test_cors_preflight_rejects_disallowed_origin(client: TestClient) -> None:
     assert "access-control-allow-origin" not in response.headers
 
 
-def test_asgi_app_includes_cors_preflight_for_local_origin() -> None:
-    with TestClient(asgi_app) as test_client:
+def test_create_app_includes_cors_preflight_for_local_origin(
+    test_settings: Settings,
+) -> None:
+    app = create_app(settings=test_settings)
+    with TestClient(app) as test_client:
         create_preflight = test_client.options(
             "/runs",
             headers={
