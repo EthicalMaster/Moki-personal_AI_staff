@@ -14,7 +14,8 @@ from app.api.schemas import (
     CreateRunRequest,
     CreateRunResponse,
     ErrorResponse,
-    RunEvent,
+        RunEvent,
+        ReplyRunRequest,
 )
 from app.config import Settings
 from app.security import Principal
@@ -69,6 +70,122 @@ async def create_run(
         run_id=record.run_id,
         status=record.status,
         created_at=record.created_at,
+    )
+
+@router.post(
+    "/{run_id}/reply",
+    status_code=status.HTTP_202_ACCEPTED,
+)
+async def submit_reply(
+    run_id: str,
+    payload: ReplyRunRequest,
+    principal: Principal = Depends(get_current_principal),
+    store: RunStore = Depends(get_store),
+    runner: RunRunner = Depends(get_runner),
+    settings: Settings = Depends(get_settings),
+) -> dict[str, str]:
+    """Submit a user's reply to a pending clarification."""
+    if len(payload.message) > settings.max_message_length:
+        raise HTTPException(
+            status_code=422,
+            detail="Reply exceeds the maximum message length.",
+        )
+
+    existing = await store.get_run(run_id)
+
+    if existing is None:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Run '{run_id}' was not found.",
+        )
+
+    if existing.owner_id != principal.user_id:
+        raise HTTPException(
+            status_code=403,
+            detail="You do not have permission to access this run.",
+        )
+
+    try:
+        await runner.handle_reply(run_id, payload.message)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=409,
+            detail=str(exc),
+        ) from exc
+
+    return {
+        "run_id": run_id,
+        "message": "Reply received.",
+    }
+@router.post(
+    "/{run_id}/approval",
+    status_code=status.HTTP_200_OK,
+    response_model=ApprovalResponse,
+    responses={
+        401: {"model": ErrorResponse},
+        403: {"model": ErrorResponse},
+        404: {"model": ErrorResponse},
+        409: {"model": ErrorResponse},
+        422: {"model": ErrorResponse},
+        503: {"model": ErrorResponse},
+    },
+)
+async def submit_approval(
+    run_id: str,
+    payload: ApprovalRequest,
+    principal: Principal = Depends(get_current_principal),
+    store: RunStore = Depends(get_store),
+    runner: RunRunner = Depends(get_runner),
+) -> ApprovalResponse:
+    """Approve or reject a pending proposal for ``run_id`` idempotently."""
+    existing = await store.get_run(run_id)
+    if existing is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Run '{run_id}' was not found.",
+        )
+
+    if existing.owner_id != principal.user_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You do not have permission to access this run.",
+        )
+
+    try:
+        updated, idempotent_replay = await store.record_approval(
+            run_id,
+            proposal_id=payload.proposal_id,
+            decision=payload.decision,
+        )
+    except RunNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Run '{run_id}' was not found.",
+        ) from exc
+    except ApprovalConflictError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=str(exc),
+        ) from exc
+
+    final_status = updated.status
+    if not idempotent_replay:
+        await runner.handle_approval(
+            run_id,
+            proposal_id=payload.proposal_id,
+            decision=payload.decision,
+            approval_claim_generation=updated.approval_claim_generation,
+        )
+        latest = await store.get_run(run_id)
+        if latest is not None:
+            final_status = latest.status
+
+    return ApprovalResponse(
+        run_id=run_id,
+        proposal_id=payload.proposal_id,
+        decision=payload.decision,
+        status=final_status,
+        idempotent_replay=idempotent_replay,
     )
 
 
@@ -189,6 +306,8 @@ async def stream_run_events(
                 if event.seq > last_sent_seq:
                     yield _format_sse_event(event)
                     last_sent_seq = event.seq
+                    if event.type in ("plan_saved", "run_failed", "needs_clarification"):
+                        return
 
             if record.status in TERMINAL_RUN_STATUSES:
                 return
@@ -209,7 +328,7 @@ async def stream_run_events(
                     if next_event.seq > last_sent_seq:
                         yield _format_sse_event(next_event)
                         last_sent_seq = next_event.seq
-                        if next_event.type in ("plan_saved", "run_failed"):
+                        if next_event.type in ("plan_saved", "run_failed", "needs_clarification"):
                             return
                 else:
                     current = await store.get_run(run_id)

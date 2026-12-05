@@ -29,7 +29,8 @@ class RunRunner(Protocol):
         approval_claim_generation: int | None = None,
     ) -> None:
         """Process an approval or rejection decision for a pending proposal."""
-
+    async def handle_reply(self, run_id: str, message: str) -> None:
+        """Process a user's reply to a clarification question."""
     async def shutdown(self) -> None:
         """Cancel and await any background tasks during server shutdown."""
 

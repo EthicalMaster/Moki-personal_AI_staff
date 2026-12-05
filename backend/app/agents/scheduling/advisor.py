@@ -35,7 +35,7 @@ def deterministic_fallback(proposed_task: dict[str, Any], clashes: list[dict[str
 
 def resolve_clash_flow(proposed_task: dict[str, Any], clashes: list[dict[str, Any]],
                        all_tasks: list[dict[str, Any]], api_key: str | None = None,
-                       model: str = "gemini-2.5-flash") -> dict[str, str]:
+                       model: str = "gemini-3.5-flash-lite") -> dict[str, str]:
     """Run the two analysis stages. Any missing SDK/key/provider failure falls back safely."""
     key = api_key or os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
     if not key:

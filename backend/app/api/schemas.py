@@ -15,9 +15,10 @@ EventType = Literal[
     "proposal_ready",
     "plan_saved",
     "run_failed",
+    "needs_clarification",
 ]
 
-TERMINAL_RUN_STATUSES: frozenset[RunStatus] = frozenset({"completed", "failed"})
+TERMINAL_RUN_STATUSES: frozenset[RunStatus] = frozenset({"awaiting_approval", "completed", "failed"})
 
 
 class CreateRunRequest(BaseModel):
@@ -60,7 +61,20 @@ class ApprovalRequest(BaseModel):
             raise ValueError("proposal_id must not be blank")
         return cleaned
 
+class ReplyRunRequest(BaseModel):
+    """Payload containing a user's reply to a clarification question."""
 
+    model_config = ConfigDict(extra="forbid")
+
+    message: str = Field(..., min_length=1, max_length=2000)
+
+    @field_validator("message")
+    @classmethod
+    def validate_non_blank(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("message must not be blank")
+        return cleaned
 class ApprovalResponse(BaseModel):
     """Response returned when a proposal decision is recorded or replayed."""
 

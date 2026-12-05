@@ -6,6 +6,7 @@ export type EventType =
   | 'proposal_ready'
   | 'plan_saved'
   | 'run_failed'
+  | 'needs_clarification'
 
 export type CreateRunRequest = {
   message: string
@@ -29,6 +30,7 @@ export type RunEventData = Record<string, unknown> & {
   synthetic?: boolean
   label?: string
   summary?: string
+  question?: string
   reason?: string
   input_message?: string
   target_task_id?: string

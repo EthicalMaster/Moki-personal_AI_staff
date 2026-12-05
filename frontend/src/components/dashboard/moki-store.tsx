@@ -2,7 +2,7 @@
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { initialTasks, type AgentId, type Priority, type Task } from '@/lib/moki-data'
-import { createRun, streamRunEvents, WorkflowApiError, WorkflowConfigError } from '@/workflow/client'
+import { createRun, replyToRun, streamRunEvents, WorkflowApiError, WorkflowConfigError } from '@/workflow/client'
 import type { RunEvent, RunStatus } from '@/workflow/types'
 
 export type View = 'overview' | 'chat' | 'tasks' | 'schedule' | 'agents' | 'memory' | 'activity'
@@ -110,6 +110,15 @@ function applyEventToMessage(message: ChatMessage, event: RunEvent): ChatMessage
       }
       break
     }
+    case 'needs_clarification': {
+  nextStatus = 'running'
+  if (typeof event.data.question === 'string' && event.data.question.trim()) {
+    nextText = event.data.question.trim()
+  } else {
+    nextText = 'I need a little more information to schedule this task.'
+  }
+  break
+}
     case 'run_failed': {
       nextStatus = 'failed'
       nextError =
@@ -139,6 +148,11 @@ export function MokiProvider({ children }: { children: React.ReactNode }) {
 
   const idRef = useRef(0)
   const activeStreamRef = useRef<AbortController | null>(null)
+  const pendingClarificationRef = useRef<{
+  runId: string
+  mokiMsgId: string
+  lastEventId: number
+} | null>(null)
   const creatingRunRef = useRef(false)
 
   const nextId = () => `id-${++idRef.current}`
@@ -173,6 +187,7 @@ export function MokiProvider({ children }: { children: React.ReactNode }) {
       activeStreamRef.current = null
     }
     creatingRunRef.current = false
+    pendingClarificationRef.current = null
     setThinking(null)
     setMessages([])
   }, [])
@@ -190,21 +205,30 @@ export function MokiProvider({ children }: { children: React.ReactNode }) {
     activeStreamRef.current = controller
     creatingRunRef.current = true
 
-    const userMsgId = nextId()
-    const mokiMsgId = nextId()
+    const pendingClarification = pendingClarificationRef.current
 
-    setMessages((prev) => [
-      ...prev,
-      { id: userMsgId, role: 'user', text: trimmed },
-      {
-        id: mokiMsgId,
-        role: 'moki',
-        text: 'Starting workflow run…',
-        agents: DEFAULT_THINKING_AGENTS,
-        runStatus: 'queued',
-        events: [],
-      },
-    ])
+const userMsgId = nextId()
+const mokiMsgId = pendingClarification?.mokiMsgId ?? nextId()
+
+    setMessages((prev) => {
+  const nextMessages: ChatMessage[] = [
+    ...prev,
+    { id: userMsgId, role: 'user', text: trimmed },
+  ]
+
+  if (!pendingClarification) {
+    nextMessages.push({
+      id: mokiMsgId,
+      role: 'moki',
+      text: 'Starting workflow run…',
+      agents: DEFAULT_THINKING_AGENTS,
+      runStatus: 'queued',
+      events: [],
+    })
+  }
+
+  return nextMessages
+})
     setThinking(DEFAULT_THINKING_AGENTS)
 
     const updateMokiMessage = (updater: (msg: ChatMessage) => ChatMessage) => {
@@ -214,32 +238,122 @@ export function MokiProvider({ children }: { children: React.ReactNode }) {
     void (async () => {
       let runId: string | null = null
       try {
-        const created = await createRun(trimmed, { signal: controller.signal })
-        creatingRunRef.current = false
+        let activeRunId: string
+let lastEventId: number | undefined
 
-        if (controller.signal.aborted) {
-          return
-        }
+if (pendingClarification) {
+  await replyToRun(pendingClarification.runId, trimmed, {
+    signal: controller.signal,
+  })
 
-        runId = created.run_id
-        updateMokiMessage((m) => ({
-          ...m,
-          runId: created.run_id,
-          runStatus: created.status,
-        }))
+  if (controller.signal.aborted) return
 
-        await streamRunEvents(created.run_id, {
-          signal: controller.signal,
-          onEvent: (event) => {
+  activeRunId = pendingClarification.runId
+  lastEventId = pendingClarification.lastEventId
+  runId = activeRunId
+
+  updateMokiMessage((m) => ({
+    ...m,
+    runStatus: 'running',
+    error: undefined,
+  }))
+} else {
+  const created = await createRun(trimmed, { signal: controller.signal })
+
+  if (controller.signal.aborted) return
+
+  activeRunId = created.run_id
+  runId = activeRunId
+
+  updateMokiMessage((m) => ({
+    ...m,
+    runId: activeRunId,
+    runStatus: created.status,
+  }))
+}
+
+creatingRunRef.current = false
+
+await streamRunEvents(activeRunId, {
+  signal: controller.signal,
+  lastEventId,
+  onEvent: (event) => {
             if (controller.signal.aborted) {
-              return
-            }
-            updateMokiMessage((m) => applyEventToMessage(m, event))
+  return
+}
+
+if (event.type === 'needs_clarification') {
+  pendingClarificationRef.current = {
+    runId: activeRunId,
+    mokiMsgId,
+    lastEventId: event.seq,
+  }
+}
+
+if (
+  event.type === 'plan_saved' ||
+  event.type === 'run_failed' ||
+  event.type === 'proposal_ready'
+) {
+  pendingClarificationRef.current = null
+}
+
+updateMokiMessage((m) => applyEventToMessage(m, event))
+            if (event.type === 'plan_saved') {
+  const savedTask = event.data.task
+
+  if (savedTask && typeof savedTask === 'object') {
+    setTasks((prev) => {
+      const task = savedTask as {
+        id: string
+        title: string
+        start: string
+        end: string
+        priority: Priority
+      }
+
+      if (prev.some((item) => item.id === task.id)) {
+        return prev
+      }
+
+      return [
+        {
+          id: task.id,
+          title: task.title,
+          note: `${new Date(task.start).toLocaleDateString('en-IN', {
+  day: 'numeric',
+  month: 'short',
+})} · ${new Date(task.start).toLocaleTimeString('en-IN', {
+  hour: 'numeric',
+  minute: '2-digit',
+})} – ${new Date(task.end).toLocaleTimeString('en-IN', {
+  hour: 'numeric',
+  minute: '2-digit',
+})}`,
+          priority:
+  task.priority === 'high' || task.priority === 'medium' || task.priority === 'low'
+    ? task.priority
+    : 'medium',
+          due: new Date(task.start).toLocaleString('en-IN', {
+  day: 'numeric',
+  month: 'short',
+  hour: 'numeric',
+  minute: '2-digit',
+}),
+          agent: 'planner',
+          done: false,
+        },
+        ...prev,
+      ]
+    })
+  }
+}
 
             if (
               event.type === 'proposal_ready' ||
               event.type === 'plan_saved' ||
-              event.type === 'run_failed'
+              event.type === 'run_failed'||
+              event.type === 'needs_clarification'
             ) {
               if (activeStreamRef.current === controller) {
                 setThinking(null)

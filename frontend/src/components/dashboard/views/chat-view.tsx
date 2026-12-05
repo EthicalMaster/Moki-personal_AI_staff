@@ -106,7 +106,25 @@ function RunEventItem({ event }: { event: RunEvent }) {
       </li>
     )
   }
+  if (type === 'needs_clarification') {
+    const question =
+      typeof data.question === 'string' && data.question.trim()
+        ? data.question
+        : 'I need a little more information to schedule this task.'
 
+    return (
+      <li className="flex gap-2.5 rounded-xl border border-lavender-deep/60 bg-lavender/40 px-3.5 py-2.5 text-sm text-plum">
+        <Info className="mt-0.5 size-4 shrink-0 text-plum" aria-hidden="true" />
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-medium">One quick question</span>
+            <span className="font-mono text-[11px] text-plum-soft">#{seq}</span>
+          </div>
+          <p className="mt-0.5 text-plum/90">{question}</p>
+        </div>
+      </li>
+    )
+  }
   const reason = typeof data.reason === 'string' && data.reason.trim() ? data.reason : 'Run execution failed.'
   return (
     <li className="flex gap-2.5 rounded-xl border border-destructive/30 bg-peach/40 px-3.5 py-2.5 text-sm text-plum">

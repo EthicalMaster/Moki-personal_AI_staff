@@ -12,7 +12,7 @@ const VALID_EVENT_TYPES: ReadonlySet<EventType> = new Set([
   'proposal_ready',
   'plan_saved',
   'run_failed',
-])
+  'needs_clarification',])
 
 export class WorkflowConfigError extends Error {
   constructor(message: string) {
@@ -134,7 +134,32 @@ export async function createRun(
 
   return (await response.json()) as CreateRunResponse
 }
+export async function replyToRun(
+  runId: string,
+  message: string,
+  options: CreateRunOptions = {},
+): Promise<void> {
+  const baseUrl = getApiBaseUrl()
+  const authHeaders = getAuthHeaders()
 
+  const response = await fetch(
+    `${baseUrl}/runs/${encodeURIComponent(runId)}/reply`,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        ...authHeaders,
+      },
+      body: JSON.stringify({ message }),
+      signal: options.signal,
+    },
+  )
+
+  if (!response.ok) {
+    throw await parseErrorResponse(response)
+  }
+}
 function isRunEvent(value: unknown): value is RunEvent {
   if (!value || typeof value !== 'object') return false
   const record = value as Record<string, unknown>

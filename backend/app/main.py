@@ -1,3 +1,4 @@
+
 """FastAPI application factory, lifespan management, and global error handlers."""
 
 from contextlib import asynccontextmanager
@@ -12,14 +13,55 @@ from fastapi.responses import JSONResponse
 
 from app.api.runner import RunRunner, SyntheticDemoRunner
 from app.api.runs import router as runs_router
+from app.api.sunny import router as sunny_router
 from app.api.schemas import ErrorDetail, ErrorResponse
 from app.config import Settings
-from app.security import SecurityHeadersMiddleware, TokenVerifier, build_token_verifier
+from app.orchestration import MokiRunRunner
+from app.orchestration.sunny_runner import SunnyRunner
+from app.security import (
+    SecurityHeadersMiddleware,
+    TokenVerifier,
+    build_token_verifier,
+)
 from app.storage.interfaces import RunStore
+from app.storage.tasks import InMemoryTaskRepository
 from app.storage.memory import InMemoryRunStore
 from app.storage.supabase import SupabaseRunStore
 
 logger = logging.getLogger(__name__)
+
+
+class PrivateNetworkAccessMiddleware:
+    def __init__(self, app, allowed_origins):
+        self.app = app
+        self.allowed_origins = allowed_origins
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        headers = dict(scope.get("headers", []))
+        origin = headers.get(b"origin", b"").decode()
+        requested = headers.get(
+            b"access-control-request-private-network", b""
+        ).lower()
+
+        allow_private = (
+            scope["method"] == "OPTIONS"
+            and origin in self.allowed_origins
+            and requested == b"true"
+        )
+
+        async def send_wrapper(message):
+            if allow_private and message["type"] == "http.response.start":
+                message["headers"].append(
+                    (b"access-control-allow-private-network", b"true")
+                )
+            await send(message)
+
+        await self.app(scope, receive, send_wrapper)
+
 
 _HTTP_422 = getattr(status, "HTTP_422_UNPROCESSABLE_CONTENT", 422)
 
@@ -56,13 +98,43 @@ def create_app(
     verifier: TokenVerifier | None = None,
 ) -> FastAPI:
     """Build and configure the FastAPI application instance."""
+
     resolved_settings = settings or Settings()
     resolved_store = store or _build_store(resolved_settings)
-    resolved_runner = runner or SyntheticDemoRunner(
-        store=resolved_store,
-        step_delay_seconds=resolved_settings.synthetic_step_delay_seconds,
+
+    # One shared repository for Pip and Sunny.
+    resolved_task_repository = InMemoryTaskRepository()
+
+    # Initialize Sunny with the shared repository.
+    resolved_sunny_runner = SunnyRunner(
+        task_repository=resolved_task_repository
     )
-    resolved_verifier = verifier or build_token_verifier(resolved_settings)
+
+    if runner is not None:
+        resolved_runner = runner
+
+    elif resolved_settings.app_env == "test":
+        resolved_runner = SyntheticDemoRunner(
+            store=resolved_store,
+            step_delay_seconds=(
+                resolved_settings.synthetic_step_delay_seconds
+            ),
+        )
+
+    else:
+        resolved_runner = MokiRunRunner(
+            store=resolved_store,
+            task_repository=resolved_task_repository,
+            google_api_key=(
+                resolved_settings.google_api_key.get_secret_value()
+                if resolved_settings.google_api_key is not None
+                else None
+            ),
+        )
+
+    resolved_verifier = verifier or build_token_verifier(
+        resolved_settings
+    )
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
@@ -82,12 +154,16 @@ def create_app(
         version="0.1.0",
         lifespan=lifespan,
     )
+
     app.state.settings = resolved_settings
     app.state.store = resolved_store
+    app.state.task_repository = resolved_task_repository
     app.state.runner = resolved_runner
+    app.state.sunny_runner = resolved_sunny_runner
     app.state.verifier = resolved_verifier
 
     app.add_middleware(SecurityHeadersMiddleware)
+
     app.add_middleware(
         CORSMiddleware,
         allow_origins=resolved_settings.cors_origins,
@@ -100,19 +176,45 @@ def create_app(
             "Last-Event-ID",
             "X-Moki-Dev-User",
         ],
-        allow_private_network=resolved_settings.app_env in ("local", "test"),
+    )
+
+    app.add_middleware(
+        PrivateNetworkAccessMiddleware,
+        allowed_origins=resolved_settings.cors_origins,
     )
 
     @app.exception_handler(HTTPException)
-    async def handle_http_exception(_: Request, exc: HTTPException) -> JSONResponse:
-        code = _STATUS_CODE_MAP.get(exc.status_code, "http_error")
-        message = exc.detail if isinstance(exc.detail, str) else "Request failed."
-        body = ErrorResponse(error=ErrorDetail(code=code, message=message))
-        return JSONResponse(status_code=exc.status_code, content=body.model_dump())
+    async def handle_http_exception(
+        _: Request,
+        exc: HTTPException,
+    ) -> JSONResponse:
+        code = _STATUS_CODE_MAP.get(
+            exc.status_code,
+            "http_error",
+        )
+
+        message = (
+            exc.detail
+            if isinstance(exc.detail, str)
+            else "Request failed."
+        )
+
+        body = ErrorResponse(
+            error=ErrorDetail(
+                code=code,
+                message=message,
+            )
+        )
+
+        return JSONResponse(
+            status_code=exc.status_code,
+            content=body.model_dump(),
+        )
 
     @app.exception_handler(RequestValidationError)
     async def handle_validation_error(
-        _: Request, exc: RequestValidationError
+        _: Request,
+        exc: RequestValidationError,
     ) -> JSONResponse:
         body = ErrorResponse(
             error=ErrorDetail(
@@ -121,20 +223,29 @@ def create_app(
                 details=jsonable_encoder(exc.errors()),
             )
         )
+
         return JSONResponse(
             status_code=_HTTP_422,
             content=body.model_dump(mode="json"),
         )
 
     @app.exception_handler(Exception)
-    async def handle_unexpected_error(_: Request, exc: Exception) -> JSONResponse:
-        logger.exception("Unhandled error during request processing", exc_info=exc)
+    async def handle_unexpected_error(
+        _: Request,
+        exc: Exception,
+    ) -> JSONResponse:
+        logger.exception(
+            "Unhandled error during request processing",
+            exc_info=exc,
+        )
+
         body = ErrorResponse(
             error=ErrorDetail(
                 code="internal_error",
                 message="Internal server error.",
             )
         )
+
         return JSONResponse(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             content=body.model_dump(),
@@ -149,4 +260,6 @@ def create_app(
         }
 
     app.include_router(runs_router)
+    app.include_router(sunny_router)
+
     return app
