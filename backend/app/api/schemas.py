@@ -106,3 +106,39 @@ class ErrorResponse(BaseModel):
     """Consistent error envelope returned across API failures."""
 
     error: ErrorDetail
+
+
+AgentName = Literal["scout", "echo"]
+
+
+class AgentSource(BaseModel):
+    """Verified web source returned by an agent."""
+
+    title: str
+    url: str
+    content: str = ""
+
+
+class AgentExecuteRequest(BaseModel):
+    """Payload to execute a direct specialist agent request."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    agent: AgentName
+    message: str = Field(..., min_length=1)
+
+    @field_validator("message")
+    @classmethod
+    def validate_non_blank(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("message must not be blank")
+        return cleaned
+
+
+class AgentExecuteResponse(BaseModel):
+    """Structured response returned by POST /agents/execute."""
+
+    agent: AgentName
+    answer: str
+    sources: list[AgentSource] = Field(default_factory=list)

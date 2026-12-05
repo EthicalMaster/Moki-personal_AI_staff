@@ -11,6 +11,7 @@ from uuid import uuid4
 
 from app.agents.scheduling import TaskScheduler, resolve_clash_flow
 from app.api.schemas import ApprovalDecision
+from app.services.ai_provider import AIProviderService
 from app.storage.interfaces import ApprovalConflictError, RunStore
 from app.storage.tasks import InMemoryTaskRepository
 
@@ -26,27 +27,55 @@ class TaskRepository(Protocol):
     async def add_for_user(self, user_id: str, task: dict[str, Any]) -> None: ...
 
 
+def _extract_json_object(raw: str) -> dict[str, Any]:
+    cleaned = raw.strip()
+    if cleaned.startswith("```"):
+        lines = cleaned.splitlines()
+        if lines and lines[0].startswith("```"):
+            lines = lines[1:]
+        if lines and lines[-1].strip() == "```":
+            lines = lines[:-1]
+        cleaned = "\n".join(lines).strip()
+    start_idx = cleaned.find("{")
+    end_idx = cleaned.rfind("}")
+    if start_idx != -1 and end_idx != -1 and end_idx > start_idx:
+        cleaned = cleaned[start_idx : end_idx + 1]
+    data = json.loads(cleaned)
+    if not isinstance(data, dict):
+        raise ValueError("Extractor returned non-object JSON.")
+    return data
+
+
 class GeminiTaskRequestExtractor:
-    """Extract one task; never invent missing dates, times, durations, or timezone."""
-    def __init__(self, api_key: str | None = None, model: str = "gemini-3.5-flash-lite") -> None:
+    """Extract one task via shared AIProviderService; never invent dates or times."""
+
+    def __init__(
+        self,
+        api_key: str | None = None,
+        model: str = "gemini-3.5-flash-lite",
+        ai_provider: AIProviderService | None = None,
+    ) -> None:
         self._api_key = api_key or os.getenv("GOOGLE_API_KEY") or os.getenv("GEMINI_API_KEY")
         self._model = model
-
+        self._ai_provider = ai_provider or AIProviderService(
+            groq_api_key=os.getenv("GROQ_API_KEY"),
+            google_api_key=self._api_key,
+            gemini_model=model,
+            timeout_seconds=30.0,
+        )
 
     def extract(self, message: str) -> dict[str, Any]:
-        if not self._api_key:
-            raise RuntimeError("Google/Gemini API key is not configured for task extraction.")
+        if not self._ai_provider.is_configured():
+            raise RuntimeError(
+                "No AI provider is configured for task extraction. Set GROQ_API_KEY or GOOGLE_API_KEY."
+            )
 
-        from google import genai
-
-        client = genai.Client(api_key=self._api_key)
         current_datetime = datetime.now().astimezone().isoformat(timespec="seconds")
 
-           
-        prompt = (
+        system_prompt = (
             "Extract exactly one task scheduling request from the conversation. "
-            "Return JSON only with these fields: title, start, end, duration_minutes, "
-            "deadline, task_type, missing_fields, question. "
+            "Return JSON only (no markdown fences) with these exact fields: title, start, end, "
+            "duration_minutes, deadline, task_type, missing_fields, question. "
             "Use ISO-8601 datetime strings with timezone offsets for start, end, and deadline. "
             f"Current datetime: {current_datetime}. "
             "User timezone: Asia/Kolkata (IST, UTC+05:30). "
@@ -63,26 +92,20 @@ class GeminiTaskRequestExtractor:
             "Never invent dates, times, durations, or task details. "
             "Use task_type='fixed' or task_type='flexible'. "
             "When all required details are available, missing_fields must be an empty list "
-            "and question must be null.\n"
-            "Conversation:\n" + message
+            "and question must be null."
         )
 
-        
-
-        response = client.models.generate_content(
-            model=self._model,
-            contents=prompt,
+        result = self._ai_provider.generate_text_sync(
+            system_prompt=system_prompt,
+            user_prompt="Conversation:\n" + message,
+            temperature=0.1,
         )
-
-        raw = (response.text or "").strip()
-        raw = raw.removeprefix("```json").removesuffix("```").strip()
-        data = json.loads(raw)
+        data = _extract_json_object(result.text)
 
         for key in ("start", "end", "deadline"):
             if data.get(key) is not None:
                 datetime.fromisoformat(str(data[key]).replace("Z", "+00:00"))
 
-        
         return {
             "title": data.get("title"),
             "start": data.get("start"),
@@ -98,12 +121,22 @@ class GeminiTaskRequestExtractor:
 
 class MokiRunRunner:
     """RunRunner for Pip task creation, clash proposals, and explicit approvals."""
-    def __init__(self, store: RunStore, extractor: TaskRequestExtractor | None = None,
-                 task_repository: TaskRepository | None = None, step_timeout_seconds: float = 45.0,
-                 google_api_key: str | None = None) -> None:
+    def __init__(
+        self,
+        store: RunStore,
+        extractor: TaskRequestExtractor | None = None,
+        task_repository: TaskRepository | None = None,
+        step_timeout_seconds: float = 45.0,
+        google_api_key: str | None = None,
+        ai_provider: AIProviderService | None = None,
+    ) -> None:
         self._store = store
         self._google_api_key = google_api_key
-        self._extractor = extractor or GeminiTaskRequestExtractor(api_key=google_api_key)
+        self._ai_provider = ai_provider
+        self._extractor = extractor or GeminiTaskRequestExtractor(
+            api_key=google_api_key,
+            ai_provider=ai_provider,
+        )
         self._tasks = task_repository or InMemoryTaskRepository()
         self._timeout = step_timeout_seconds
         self._background: set[asyncio.Task[None]] = set()
@@ -248,6 +281,7 @@ class MokiRunRunner:
                         result["clashes"],
                         existing,
                         api_key=self._google_api_key,
+                        ai_provider=self._ai_provider,
                     ),
                     timeout=self._timeout,
                 )
@@ -279,6 +313,12 @@ class MokiRunRunner:
                 return
 
             await self._tasks.add_for_user(record.owner_id, result["task"])
+            if hasattr(self._tasks, "add_activity_for_user"):
+                await self._tasks.add_activity_for_user(
+                    record.owner_id,
+                    agent="task",
+                    text=f"Scheduled '{result['task']['title']}'",
+                )
 
             await self._store.append_event(run_id, "plan_saved", {
                 "agent": "Pip / Scheduling",
@@ -343,6 +383,12 @@ class MokiRunRunner:
                                             proposed_task["end"], proposed_task.get("deadline"),
                                             force_on_clash=True)
                 await self._tasks.add_for_user(owner_id, result["task"])
+                if hasattr(self._tasks, "add_activity_for_user"):
+                    await self._tasks.add_activity_for_user(
+                        owner_id,
+                        agent="task",
+                        text=f"Approved and scheduled '{result['task']['title']}'",
+                    )
                 await self._store.append_event(run_id, "plan_saved", {
                     "agent": "Pip / Scheduling", "proposal_id": proposal_id,
                     "task": result["task"], "decision": "approve",

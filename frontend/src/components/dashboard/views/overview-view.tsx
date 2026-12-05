@@ -1,8 +1,8 @@
 'use client'
 
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { ArrowRight, CalendarDays, CheckCircle2, Hourglass, PartyPopper, Plus, TriangleAlert } from 'lucide-react'
-import { agents, schedule } from '@/lib/moki-data'
+import { agents, type ScheduleEvent } from '@/lib/moki-data'
 import { useMoki } from '../moki-store'
 import { AskMokiInput } from '../ask-moki-input'
 import { Card, CardTitle, EmptyState } from '../shared'
@@ -17,8 +17,14 @@ function greeting(hour: number) {
   return 'Good evening'
 }
 
+function formatClock(iso: string): string {
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return ''
+  return d.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: false })
+}
+
 export function OverviewView() {
-  const { tasks, setView, sendMessage } = useMoki()
+  const { tasks, routines, activities, thinking, workspaceError, setView, sendMessage } = useMoki()
   const [adding, setAdding] = useState(false)
   const [now] = useState(() => new Date())
 
@@ -27,31 +33,67 @@ export function OverviewView() {
   const deadlines = pending.filter((t) => t.priority === 'high' || t.due.startsWith('Today')).length
   const progress = tasks.length ? Math.round((done / tasks.length) * 100) : 0
 
+  const todaySchedule = useMemo<ScheduleEvent[]>(() => {
+    const todayKey = now.toISOString().slice(0, 10)
+    const weekdayName = now.toLocaleDateString('en-US', { weekday: 'long' }).toLowerCase()
+
+    const routineEvents: ScheduleEvent[] = routines
+      .filter((r) => r.days.some((d) => d.toLowerCase() === weekdayName))
+      .map((r) => ({
+        id: r.id,
+        time: r.start_time,
+        end: r.end_time,
+        title: r.title,
+        place: 'Protected routine',
+        tone: 'butter' as const,
+      }))
+
+    const taskEvents: ScheduleEvent[] = tasks
+      .filter((t) => !t.done && t.start && t.end && t.start.slice(0, 10) === todayKey)
+      .map((t) => ({
+        id: t.id,
+        time: formatClock(t.start!),
+        end: formatClock(t.end!),
+        title: t.title,
+        place: t.priority === 'high' ? 'High priority' : 'Scheduled task',
+        tone: t.agent === 'task' ? ('mint' as const) : ('lavender' as const),
+      }))
+
+    return [...routineEvents, ...taskEvents].sort((a, b) => a.time.localeCompare(b.time))
+  }, [now, routines, tasks])
+
   const stats = [
     { label: 'Tasks completed', value: done, icon: CheckCircle2, tone: 'bg-lavender' },
     { label: 'Pending tasks', value: pending.length, icon: Hourglass, tone: 'bg-butter' },
     { label: 'Upcoming deadlines', value: deadlines, icon: TriangleAlert, tone: 'bg-peach' },
-    { label: 'Events today', value: schedule.length, icon: CalendarDays, tone: 'bg-mint' },
+    { label: 'Events today', value: todaySchedule.length, icon: CalendarDays, tone: 'bg-mint' },
   ]
 
   const dateLabel = now.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' })
 
   return (
     <div className="flex flex-col gap-6">
+      {workspaceError && (
+        <div role="alert" className="rounded-2xl border border-destructive/30 bg-peach/40 px-4 py-3 text-sm text-plum">
+          Unable to sync workspace with backend: {workspaceError}
+        </div>
+      )}
+
       <section className="relative overflow-hidden rounded-[2rem] bg-lavender p-6 sm:p-8">
         <div aria-hidden="true" className="absolute -right-10 -top-10 size-48 rounded-full bg-blush/70" />
         <div aria-hidden="true" className="absolute -bottom-16 right-24 size-40 rounded-full bg-butter/70" />
         <div className="relative flex flex-col gap-6 lg:flex-row lg:items-end lg:justify-between">
           <div>
             <p className="font-rounded text-sm text-plum-soft" suppressHydrationWarning>
-              {dateLabel} · {greeting(now.getHours())}, Aanya
+              {dateLabel} · {greeting(now.getHours())}
             </p>
             <h1 className="mt-2 max-w-xl text-balance font-serif text-4xl font-medium leading-tight tracking-tight text-plum sm:text-5xl">
               Hey there! Ready to make today easier?
             </h1>
             <p className="mt-3 max-w-lg text-plum/75">
-              Your crew has already cleared {done} {done === 1 ? 'thing' : 'things'} off your list. Here&apos;s what&apos;s
-              left.
+              {tasks.length === 0
+                ? 'Your workspace is clear. Add a task, generate a weekly plan with /sunny, or ask Moki below.'
+                : `You have ${pending.length} pending ${pending.length === 1 ? 'task' : 'tasks'} and ${done} completed.`}
             </p>
           </div>
           <div className="w-full rounded-3xl bg-white/80 p-4 backdrop-blur sm:w-64">
@@ -88,6 +130,7 @@ export function OverviewView() {
       <Card className="bg-[#fffaf0]">
         <CardTitle>Ask Moki</CardTitle>
         <AskMokiInput
+          disabled={!!thinking}
           onSend={(text) => {
             sendMessage(text)
             setView('chat')
@@ -126,7 +169,7 @@ export function OverviewView() {
                 icon={PartyPopper}
                 tone="bg-mint"
                 title="Your plate is clear!"
-                body="Nothing pending. Pip is doing a little happy dance."
+                body="No pending tasks yet. Add one above or ask Pip to schedule something."
               />
             ) : (
               pending.slice(0, 4).map((t) => <TaskCard key={t.id} task={t} compact />)
@@ -148,7 +191,16 @@ export function OverviewView() {
           >
             Today&apos;s schedule
           </CardTitle>
-          <ScheduleTimeline events={schedule} />
+          {todaySchedule.length === 0 ? (
+            <EmptyState
+              icon={CalendarDays}
+              tone="bg-butter"
+              title="Open calendar today"
+              body="No scheduled blocks for today yet. Add routines or build a week plan in My Schedule."
+            />
+          ) : (
+            <ScheduleTimeline events={todaySchedule} />
+          )}
         </Card>
       </div>
 
@@ -166,11 +218,21 @@ export function OverviewView() {
           </button>
         </div>
         <ul className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-          {agents.map((a) => (
-            <li key={a.id}>
-              <AgentStatusCard agent={a} />
-            </li>
-          ))}
+          {agents.map((a) => {
+            const agentActivities = activities.filter((item) => item.agent === a.id)
+            const latest = agentActivities[0]?.text
+            const isWorking = Boolean(thinking?.includes(a.id))
+            return (
+              <li key={a.id}>
+                <AgentStatusCard
+                  agent={a}
+                  isWorking={isWorking}
+                  statusText={latest}
+                  activityCount={agentActivities.length}
+                />
+              </li>
+            )
+          })}
         </ul>
       </section>
     </div>

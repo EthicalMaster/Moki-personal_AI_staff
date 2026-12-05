@@ -11,13 +11,18 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
+from app.agents.echo import EchoAgent
+from app.agents.scout import ScoutAgent
+from app.api.agents import router as agents_router
 from app.api.runner import RunRunner, SyntheticDemoRunner
 from app.api.runs import router as runs_router
 from app.api.sunny import router as sunny_router
+from app.api.workspace import router as workspace_router
 from app.api.schemas import ErrorDetail, ErrorResponse
 from app.config import Settings
 from app.orchestration import MokiRunRunner
 from app.orchestration.sunny_runner import SunnyRunner
+from app.services.ai_provider import AIProviderService
 from app.security import (
     SecurityHeadersMiddleware,
     TokenVerifier,
@@ -55,9 +60,13 @@ class PrivateNetworkAccessMiddleware:
 
         async def send_wrapper(message):
             if allow_private and message["type"] == "http.response.start":
-                message["headers"].append(
-                    (b"access-control-allow-private-network", b"true")
-                )
+                if not any(
+                    k.lower() == b"access-control-allow-private-network"
+                    for k, _ in message["headers"]
+                ):
+                    message["headers"].append(
+                        (b"access-control-allow-private-network", b"true")
+                    )
             await send(message)
 
         await self.app(scope, receive, send_wrapper)
@@ -72,8 +81,19 @@ _STATUS_CODE_MAP: dict[int, str] = {
     status.HTTP_404_NOT_FOUND: "not_found",
     status.HTTP_409_CONFLICT: "conflict",
     _HTTP_422: "validation_error",
+    status.HTTP_502_BAD_GATEWAY: "bad_gateway",
     status.HTTP_503_SERVICE_UNAVAILABLE: "service_unavailable",
 }
+
+
+def _read_secret(value: object) -> str | None:
+    if value is None:
+        return None
+    if hasattr(value, "get_secret_value"):
+        return value.get_secret_value()
+    if isinstance(value, str):
+        return value
+    return None
 
 
 def _build_store(settings: Settings) -> RunStore:
@@ -110,6 +130,23 @@ def create_app(
         task_repository=resolved_task_repository
     )
 
+    resolved_ai_provider = AIProviderService(
+        groq_api_key=_read_secret(resolved_settings.groq_api_key),
+        google_api_key=_read_secret(resolved_settings.google_api_key),
+        groq_model=resolved_settings.groq_model,
+        gemini_model=resolved_settings.gemini_model,
+        timeout_seconds=resolved_settings.ai_timeout_seconds,
+    )
+
+    resolved_scout_agent = ScoutAgent(
+        tavily_api_key=_read_secret(resolved_settings.tavily_api_key),
+        ai_provider=resolved_ai_provider,
+        max_results=resolved_settings.tavily_max_results,
+        timeout_seconds=resolved_settings.tavily_timeout_seconds,
+    )
+
+    resolved_echo_agent = EchoAgent(ai_provider=resolved_ai_provider)
+
     if runner is not None:
         resolved_runner = runner
 
@@ -125,11 +162,8 @@ def create_app(
         resolved_runner = MokiRunRunner(
             store=resolved_store,
             task_repository=resolved_task_repository,
-            google_api_key=(
-                resolved_settings.google_api_key.get_secret_value()
-                if resolved_settings.google_api_key is not None
-                else None
-            ),
+            google_api_key=_read_secret(resolved_settings.google_api_key),
+            ai_provider=resolved_ai_provider,
         )
 
     resolved_verifier = verifier or build_token_verifier(
@@ -160,6 +194,9 @@ def create_app(
     app.state.task_repository = resolved_task_repository
     app.state.runner = resolved_runner
     app.state.sunny_runner = resolved_sunny_runner
+    app.state.ai_provider = resolved_ai_provider
+    app.state.scout_agent = resolved_scout_agent
+    app.state.echo_agent = resolved_echo_agent
     app.state.verifier = resolved_verifier
 
     app.add_middleware(SecurityHeadersMiddleware)
@@ -168,7 +205,7 @@ def create_app(
         CORSMiddleware,
         allow_origins=resolved_settings.cors_origins,
         allow_credentials=False,
-        allow_methods=["GET", "POST", "OPTIONS"],
+        allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
         allow_headers=[
             "Authorization",
             "Cache-Control",
@@ -176,6 +213,7 @@ def create_app(
             "Last-Event-ID",
             "X-Moki-Dev-User",
         ],
+        allow_private_network=True,
     )
 
     app.add_middleware(
@@ -261,5 +299,7 @@ def create_app(
 
     app.include_router(runs_router)
     app.include_router(sunny_router)
+    app.include_router(agents_router)
+    app.include_router(workspace_router)
 
     return app

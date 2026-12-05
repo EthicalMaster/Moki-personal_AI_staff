@@ -79,6 +79,14 @@ function NavList({ onNavigate }: { onNavigate?: () => void }) {
 }
 
 function SidebarFooter() {
+  const { workspaceUser, thinking, activities } = useMoki()
+  const initial = (workspaceUser.trim()[0] || 'M').toUpperCase()
+  const statusCopy = thinking
+    ? `${thinking.map((id) => agents.find((a) => a.id === id)?.nickname ?? id).join(' & ')} working now.`
+    : activities.length > 0
+      ? `${activities.length} real action${activities.length === 1 ? '' : 's'} logged this session.`
+      : 'All four agents are ready.'
+
   return (
     <div className="mt-auto space-y-4">
       <div className="rounded-3xl bg-plum p-4 text-ivory">
@@ -89,7 +97,7 @@ function SidebarFooter() {
             return (
               <span
                 key={a.id}
-                title={`${a.nickname} is active`}
+                title={`${a.nickname} is ready`}
                 className={`flex size-9 items-center justify-center rounded-full ${a.bg} text-plum ring-2 ring-plum`}
               >
                 <Icon className="size-4" aria-hidden="true" />
@@ -97,13 +105,15 @@ function SidebarFooter() {
             )
           })}
         </div>
-        <p className="mt-3 text-sm text-ivory/80">All four agents are on shift and working quietly.</p>
+        <p className="mt-3 text-sm text-ivory/80">{statusCopy}</p>
       </div>
       <div className="flex items-center gap-3 px-1">
-        <span className="flex size-10 items-center justify-center rounded-full bg-peach font-serif text-lg text-plum">A</span>
+        <span className="flex size-10 items-center justify-center rounded-full bg-peach font-serif text-lg text-plum">
+          {initial}
+        </span>
         <div className="min-w-0">
-          <p className="truncate text-sm font-semibold text-plum">Aanya Sharma</p>
-          <p className="truncate font-rounded text-xs text-plum-soft">Moki Plus</p>
+          <p className="truncate text-sm font-semibold text-plum">{workspaceUser}</p>
+          <p className="truncate font-rounded text-xs text-plum-soft">Moki Workspace</p>
         </div>
       </div>
     </div>

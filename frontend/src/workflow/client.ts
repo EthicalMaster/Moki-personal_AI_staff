@@ -1,9 +1,23 @@
 import type {
+  AgentExecuteRequest,
+  AgentExecuteResponse,
+  AgentName,
+  AgentRoleId,
+  ApprovalDecision,
+  ApprovalRequest,
+  ApprovalResponse,
+  BackendMemory,
+  BackendRoutine,
+  BackendTask,
   CreateRunRequest,
   CreateRunResponse,
   ErrorResponse,
   EventType,
+  MemoryCategory,
   RunEvent,
+  SunnyApprovalResponse,
+  SunnyWeeklyPlanResponse,
+  WorkspaceStateResponse,
 } from './types'
 
 const VALID_EVENT_TYPES: ReadonlySet<EventType> = new Set([
@@ -155,6 +169,304 @@ export async function replyToRun(
       signal: options.signal,
     },
   )
+
+  if (!response.ok) {
+    throw await parseErrorResponse(response)
+  }
+}
+
+export async function approveProposal(
+  runId: string,
+  proposalId: string,
+  decision: ApprovalDecision,
+  options: CreateRunOptions = {},
+): Promise<ApprovalResponse> {
+  const baseUrl = getApiBaseUrl()
+  const authHeaders = getAuthHeaders()
+  const payload: ApprovalRequest = {
+    proposal_id: proposalId,
+    decision,
+  }
+
+  const response = await fetch(
+    `${baseUrl}/runs/${encodeURIComponent(runId)}/approval`,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        ...authHeaders,
+      },
+      body: JSON.stringify(payload),
+      signal: options.signal,
+    },
+  )
+
+  if (!response.ok) {
+    throw await parseErrorResponse(response)
+  }
+
+  return (await response.json()) as ApprovalResponse
+}
+
+export async function executeAgent(
+  agent: AgentName,
+  message: string,
+  options: CreateRunOptions = {},
+): Promise<AgentExecuteResponse> {
+  const baseUrl = getApiBaseUrl()
+  const authHeaders = getAuthHeaders()
+  const payload: AgentExecuteRequest = { agent, message }
+
+  const response = await fetch(`${baseUrl}/agents/execute`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+      ...authHeaders,
+    },
+    body: JSON.stringify(payload),
+    signal: options.signal,
+  })
+
+  if (!response.ok) {
+    throw await parseErrorResponse(response)
+  }
+
+  return (await response.json()) as AgentExecuteResponse
+}
+
+export async function createSunnyWeeklyPlan(
+  startDate?: string,
+  options: CreateRunOptions = {},
+): Promise<SunnyWeeklyPlanResponse> {
+  const baseUrl = getApiBaseUrl()
+  const authHeaders = getAuthHeaders()
+
+  const response = await fetch(`${baseUrl}/sunny/weekly-plan`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+      ...authHeaders,
+    },
+    body: JSON.stringify({ start_date: startDate ?? null }),
+    signal: options.signal,
+  })
+
+  if (!response.ok) {
+    throw await parseErrorResponse(response)
+  }
+
+  return (await response.json()) as SunnyWeeklyPlanResponse
+}
+
+export async function approveSunnyWeeklyPlan(
+  proposalId: string,
+  decision: ApprovalDecision,
+  options: CreateRunOptions = {},
+): Promise<SunnyApprovalResponse> {
+  const baseUrl = getApiBaseUrl()
+  const authHeaders = getAuthHeaders()
+
+  const response = await fetch(
+    `${baseUrl}/sunny/weekly-plan/${encodeURIComponent(proposalId)}/approval`,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        ...authHeaders,
+      },
+      body: JSON.stringify({ decision }),
+      signal: options.signal,
+    },
+  )
+
+  if (!response.ok) {
+    throw await parseErrorResponse(response)
+  }
+
+  return (await response.json()) as SunnyApprovalResponse
+}
+
+export async function fetchWorkspaceState(
+  options: CreateRunOptions = {},
+): Promise<WorkspaceStateResponse> {
+  const baseUrl = getApiBaseUrl()
+  const authHeaders = getAuthHeaders()
+
+  const response = await fetch(`${baseUrl}/workspace/state`, {
+    method: 'GET',
+    headers: {
+      Accept: 'application/json',
+      ...authHeaders,
+    },
+    signal: options.signal,
+  })
+
+  if (!response.ok) {
+    throw await parseErrorResponse(response)
+  }
+
+  return (await response.json()) as WorkspaceStateResponse
+}
+
+export async function createWorkspaceTask(input: {
+  title: string
+  priority?: 'high' | 'medium' | 'low'
+  due_label?: string
+  deadline?: string | null
+  duration_minutes?: number
+  agent?: AgentRoleId
+  note?: string
+}): Promise<BackendTask> {
+  const baseUrl = getApiBaseUrl()
+  const authHeaders = getAuthHeaders()
+
+  const response = await fetch(`${baseUrl}/tasks`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+      ...authHeaders,
+    },
+    body: JSON.stringify({
+      ...input,
+      task_type: 'flexible',
+    }),
+  })
+
+  if (!response.ok) {
+    throw await parseErrorResponse(response)
+  }
+
+  const data = (await response.json()) as { task: BackendTask }
+  return data.task
+}
+
+export async function updateWorkspaceTask(
+  taskId: string,
+  patch: { status?: 'pending' | 'completed'; title?: string },
+): Promise<BackendTask> {
+  const baseUrl = getApiBaseUrl()
+  const authHeaders = getAuthHeaders()
+
+  const response = await fetch(`${baseUrl}/tasks/${encodeURIComponent(taskId)}`, {
+    method: 'PATCH',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+      ...authHeaders,
+    },
+    body: JSON.stringify(patch),
+  })
+
+  if (!response.ok) {
+    throw await parseErrorResponse(response)
+  }
+
+  const data = (await response.json()) as { task: BackendTask }
+  return data.task
+}
+
+export async function deleteWorkspaceTask(taskId: string): Promise<void> {
+  const baseUrl = getApiBaseUrl()
+  const authHeaders = getAuthHeaders()
+
+  const response = await fetch(`${baseUrl}/tasks/${encodeURIComponent(taskId)}`, {
+    method: 'DELETE',
+    headers: {
+      Accept: 'application/json',
+      ...authHeaders,
+    },
+  })
+
+  if (!response.ok) {
+    throw await parseErrorResponse(response)
+  }
+}
+
+export async function createWorkspaceRoutine(input: {
+  title: string
+  days: string[]
+  start_time: string
+  end_time: string
+}): Promise<BackendRoutine> {
+  const baseUrl = getApiBaseUrl()
+  const authHeaders = getAuthHeaders()
+
+  const response = await fetch(`${baseUrl}/routines`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+      ...authHeaders,
+    },
+    body: JSON.stringify(input),
+  })
+
+  if (!response.ok) {
+    throw await parseErrorResponse(response)
+  }
+
+  const data = (await response.json()) as { routine: BackendRoutine }
+  return data.routine
+}
+
+export async function deleteWorkspaceRoutine(routineId: string): Promise<void> {
+  const baseUrl = getApiBaseUrl()
+  const authHeaders = getAuthHeaders()
+
+  const response = await fetch(`${baseUrl}/routines/${encodeURIComponent(routineId)}`, {
+    method: 'DELETE',
+    headers: {
+      Accept: 'application/json',
+      ...authHeaders,
+    },
+  })
+
+  if (!response.ok) {
+    throw await parseErrorResponse(response)
+  }
+}
+
+export async function createWorkspaceMemory(input: {
+  category: MemoryCategory
+  text: string
+}): Promise<BackendMemory> {
+  const baseUrl = getApiBaseUrl()
+  const authHeaders = getAuthHeaders()
+
+  const response = await fetch(`${baseUrl}/memories`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+      ...authHeaders,
+    },
+    body: JSON.stringify(input),
+  })
+
+  if (!response.ok) {
+    throw await parseErrorResponse(response)
+  }
+
+  const data = (await response.json()) as { memory: BackendMemory }
+  return data.memory
+}
+
+export async function deleteWorkspaceMemory(memoryId: string): Promise<void> {
+  const baseUrl = getApiBaseUrl()
+  const authHeaders = getAuthHeaders()
+
+  const response = await fetch(`${baseUrl}/memories/${encodeURIComponent(memoryId)}`, {
+    method: 'DELETE',
+    headers: {
+      Accept: 'application/json',
+      ...authHeaders,
+    },
+  })
 
   if (!response.ok) {
     throw await parseErrorResponse(response)

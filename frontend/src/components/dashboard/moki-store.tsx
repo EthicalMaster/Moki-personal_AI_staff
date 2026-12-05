@@ -1,9 +1,38 @@
 'use client'
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
-import { initialTasks, type AgentId, type Priority, type Task } from '@/lib/moki-data'
-import { createRun, replyToRun, streamRunEvents, WorkflowApiError, WorkflowConfigError } from '@/workflow/client'
-import type { RunEvent, RunStatus } from '@/workflow/types'
+import type { ActivityItem, AgentId, Memory, Priority, Routine, Task } from '@/lib/moki-data'
+import {
+  approveProposal,
+  approveSunnyWeeklyPlan,
+  createRun,
+  createSunnyWeeklyPlan,
+  createWorkspaceMemory,
+  createWorkspaceRoutine,
+  createWorkspaceTask,
+  deleteWorkspaceMemory,
+  deleteWorkspaceRoutine,
+  deleteWorkspaceTask,
+  executeAgent,
+  fetchWorkspaceState,
+  replyToRun,
+  streamRunEvents,
+  updateWorkspaceTask,
+  WorkflowApiError,
+  WorkflowConfigError,
+} from '@/workflow/client'
+import { HELP_TEXT, parseSlashCommand } from '@/workflow/commands'
+import type {
+  AgentSource,
+  ApprovalDecision,
+  BackendActivity,
+  BackendMemory,
+  BackendTask,
+  MemoryCategory,
+  RunEvent,
+  RunStatus,
+  SunnyWeeklyPlanResponse,
+} from '@/workflow/types'
 
 export type View = 'overview' | 'chat' | 'tasks' | 'schedule' | 'agents' | 'memory' | 'activity'
 
@@ -12,30 +41,72 @@ export type ChatMessage = {
   role: 'user' | 'moki'
   text: string
   bullets?: string[]
+  sources?: AgentSource[]
   agents?: AgentId[]
   runId?: string
   runStatus?: RunStatus
   events?: RunEvent[]
   error?: string
   isSyntheticPreview?: boolean
+  approvalDecision?: ApprovalDecision
+  approvalSubmitting?: boolean
+  sunnyProposalId?: string
 }
 
 type MokiState = {
   view: View
   setView: (v: View) => void
+  workspaceUser: string
+  workspaceLoading: boolean
+  workspaceError: string | null
+  refreshWorkspace: () => Promise<void>
   tasks: Task[]
+  routines: Routine[]
+  memories: Memory[]
+  activities: ActivityItem[]
+  weeklyPlan: SunnyWeeklyPlanResponse | null
+  weeklyPlanLoading: boolean
   toggleTask: (id: string) => void
-  addTask: (input: { title: string; priority: Priority; due: string; agent: AgentId }) => void
+  addTask: (input: {
+    title: string
+    priority: Priority
+    due: string
+    agent: AgentId
+    durationMinutes?: number
+    deadline?: string | null
+  }) => Promise<void>
   removeTask: (id: string) => void
+  addRoutine: (input: { title: string; days: string[]; start_time: string; end_time: string }) => Promise<void>
+  removeRoutine: (id: string) => void
+  addMemory: (category: MemoryCategory, text: string) => Promise<void>
+  removeMemory: (id: string) => void
+  generateWeeklyPlan: (startDate?: string) => Promise<void>
+  resolveWeeklyPlan: (proposalId: string, decision: ApprovalDecision) => Promise<void>
   messages: ChatMessage[]
   thinking: AgentId[] | null
   sendMessage: (text: string) => void
+  submitApproval: (messageId: string, decision: ApprovalDecision) => void
   clearChat: () => void
 }
 
 const MokiContext = createContext<MokiState | null>(null)
 
 const DEFAULT_THINKING_AGENTS: AgentId[] = ['planner', 'task']
+
+export function getProposalIdFromEvents(events?: RunEvent[]): string | null {
+  if (!events || events.length === 0) return null
+  for (let i = events.length - 1; i >= 0; i -= 1) {
+    const evt = events[i]
+    if (evt.type === 'proposal_ready') {
+      const raw = evt.data.proposal_id
+      if (typeof raw === 'string' && raw.trim()) {
+        return raw.trim()
+      }
+      return null
+    }
+  }
+  return null
+}
 
 function formatWorkflowError(err: unknown): string {
   if (err instanceof WorkflowConfigError) {
@@ -54,6 +125,130 @@ function isAbortError(err: unknown): boolean {
   return err instanceof DOMException
     ? err.name === 'AbortError'
     : err instanceof Error && err.name === 'AbortError'
+}
+
+function mapPriority(raw?: string): Priority {
+  if (raw === 'high' || raw === 'P0') return 'high'
+  if (raw === 'medium' || raw === 'P1') return 'medium'
+  return 'low'
+}
+
+function formatRelativeTime(iso: string): string {
+  const dt = new Date(iso)
+  if (Number.isNaN(dt.getTime())) return 'Just now'
+  const diffSec = Math.max(0, Math.floor((Date.now() - dt.getTime()) / 1000))
+  if (diffSec < 60) return 'Just now'
+  const diffMin = Math.floor(diffSec / 60)
+  if (diffMin < 60) return `${diffMin} min ago`
+  const diffHr = Math.floor(diffMin / 60)
+  if (diffHr < 24) return `${diffHr} hr${diffHr === 1 ? '' : 's'} ago`
+  return dt.toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })
+}
+
+function mapBackendTask(t: BackendTask): Task {
+  const start = t.start ? new Date(t.start) : null
+  const end = t.end ? new Date(t.end) : null
+  const hasWindow =
+    start !== null &&
+    end !== null &&
+    !Number.isNaN(start.getTime()) &&
+    !Number.isNaN(end.getTime())
+
+  const note =
+    t.note ||
+    (hasWindow
+      ? `${start.toLocaleDateString('en-IN', {
+          day: 'numeric',
+          month: 'short',
+        })} · ${start.toLocaleTimeString('en-IN', {
+          hour: 'numeric',
+          minute: '2-digit',
+        })} – ${end.toLocaleTimeString('en-IN', {
+          hour: 'numeric',
+          minute: '2-digit',
+        })}`
+      : t.duration_minutes
+        ? `${t.duration_minutes} min · Flexible`
+        : undefined)
+
+  const due = hasWindow
+    ? start.toLocaleString('en-IN', {
+        day: 'numeric',
+        month: 'short',
+        hour: 'numeric',
+        minute: '2-digit',
+      })
+    : t.due_label
+      ? t.due_label
+      : t.deadline
+        ? new Date(t.deadline).toLocaleString('en-IN', {
+            day: 'numeric',
+            month: 'short',
+            hour: 'numeric',
+            minute: '2-digit',
+          })
+        : 'Flexible'
+
+  return {
+    id: t.id,
+    title: t.title,
+    note,
+    priority: mapPriority(t.priority),
+    due,
+    agent: t.agent ?? (t.task_type === 'fixed' ? 'task' : 'planner'),
+    done: t.status === 'completed',
+    start: t.start ?? null,
+    end: t.end ?? null,
+    durationMinutes: t.duration_minutes ?? null,
+    deadline: t.deadline ?? null,
+    taskType: t.task_type ?? (hasWindow ? 'fixed' : 'flexible'),
+  }
+}
+
+function mapBackendMemory(m: BackendMemory): Memory {
+  return {
+    id: m.id,
+    category: m.category,
+    text: m.text,
+    learned: formatRelativeTime(m.created_at),
+  }
+}
+
+function mapBackendActivity(a: BackendActivity): ActivityItem {
+  return {
+    id: a.id,
+    agent: a.agent,
+    text: a.text,
+    time: formatRelativeTime(a.created_at),
+    createdAt: a.created_at,
+  }
+}
+
+function formatSunnyPlanText(response: SunnyWeeklyPlanResponse): { text: string; bullets: string[] } {
+  const { plan } = response
+  const scheduled = plan.scheduled_tasks ?? []
+  const unscheduled = plan.unscheduled_tasks ?? []
+
+  const bullets: string[] = scheduled.map((task) => {
+    const start = new Date(task.start)
+    const end = new Date(task.end)
+    const timeRange =
+      !Number.isNaN(start.getTime()) && !Number.isNaN(end.getTime())
+        ? `${start.toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'short' })} · ${start.toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' })} – ${end.toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' })}`
+        : task.date ?? 'Scheduled'
+    return `${task.title}${task.priority ? ` (${task.priority})` : ''} — ${timeRange}`
+  })
+
+  for (const item of unscheduled) {
+    bullets.push(`Unscheduled: ${item.title} — ${item.reason}`)
+  }
+
+  const summary =
+    scheduled.length > 0
+      ? `Sunny prepared a weekly plan (${plan.week_start} to ${plan.week_end}) with ${scheduled.length} scheduled task(s). Review and approve below to apply it.`
+      : `Sunny checked your week (${plan.week_start} to ${plan.week_end}). Add flexible tasks in My Tasks first so Sunny can slot them into open hours.`
+
+  return { text: summary, bullets }
 }
 
 function applyEventToMessage(message: ChatMessage, event: RunEvent): ChatMessage {
@@ -107,18 +302,20 @@ function applyEventToMessage(message: ChatMessage, event: RunEvent): ChatMessage
       nextStatus = 'completed'
       if (typeof event.data.summary === 'string' && event.data.summary.trim()) {
         nextText = event.data.summary.trim()
+      } else if (typeof event.data.message === 'string' && event.data.message.trim()) {
+        nextText = event.data.message.trim()
       }
       break
     }
     case 'needs_clarification': {
-  nextStatus = 'running'
-  if (typeof event.data.question === 'string' && event.data.question.trim()) {
-    nextText = event.data.question.trim()
-  } else {
-    nextText = 'I need a little more information to schedule this task.'
-  }
-  break
-}
+      nextStatus = 'running'
+      if (typeof event.data.question === 'string' && event.data.question.trim()) {
+        nextText = event.data.question.trim()
+      } else {
+        nextText = 'I need a little more information to schedule this task.'
+      }
+      break
+    }
     case 'run_failed': {
       nextStatus = 'failed'
       nextError =
@@ -142,255 +339,657 @@ function applyEventToMessage(message: ChatMessage, event: RunEvent): ChatMessage
 
 export function MokiProvider({ children }: { children: React.ReactNode }) {
   const [view, setViewState] = useState<View>('overview')
-  const [tasks, setTasks] = useState<Task[]>(initialTasks)
+  const [workspaceUser, setWorkspaceUser] = useState<string>('Workspace')
+  const [workspaceLoading, setWorkspaceLoading] = useState<boolean>(true)
+  const [workspaceError, setWorkspaceError] = useState<string | null>(null)
+  const [tasks, setTasks] = useState<Task[]>([])
+  const [routines, setRoutines] = useState<Routine[]>([])
+  const [memories, setMemories] = useState<Memory[]>([])
+  const [activities, setActivities] = useState<ActivityItem[]>([])
+  const [weeklyPlan, setWeeklyPlan] = useState<SunnyWeeklyPlanResponse | null>(null)
+  const [weeklyPlanLoading, setWeeklyPlanLoading] = useState<boolean>(false)
   const [messages, setMessages] = useState<ChatMessage[]>([])
   const [thinking, setThinking] = useState<AgentId[] | null>(null)
 
   const idRef = useRef(0)
+  const messagesRef = useRef<ChatMessage[]>([])
+  messagesRef.current = messages
+
   const activeStreamRef = useRef<AbortController | null>(null)
   const pendingClarificationRef = useRef<{
-  runId: string
-  mokiMsgId: string
-  lastEventId: number
-} | null>(null)
-  const creatingRunRef = useRef(false)
+    runId: string
+    mokiMsgId: string
+    lastEventId: number
+  } | null>(null)
+  const inFlightRef = useRef(false)
+  const approvingIdsRef = useRef<Set<string>>(new Set())
 
   const nextId = () => `id-${++idRef.current}`
 
+  const refreshWorkspace = useCallback(async () => {
+    try {
+      const state = await fetchWorkspaceState()
+      setWorkspaceUser(state.user_id)
+      setTasks(state.tasks.map(mapBackendTask))
+      setRoutines(state.routines)
+      setMemories(state.memories.map(mapBackendMemory))
+      setActivities(state.activities.map(mapBackendActivity))
+      setWorkspaceError(null)
+    } catch (err) {
+      setWorkspaceError(formatWorkflowError(err))
+    } finally {
+      setWorkspaceLoading(false)
+    }
+  }, [])
+
   useEffect(() => {
+    void refreshWorkspace()
     return () => {
       activeStreamRef.current?.abort()
       activeStreamRef.current = null
+      inFlightRef.current = false
     }
-  }, [])
+  }, [refreshWorkspace])
 
   const setView = useCallback((v: View) => {
     setViewState(v)
     if (typeof window !== 'undefined') window.scrollTo({ top: 0, behavior: 'smooth' })
   }, [])
 
-  const toggleTask = useCallback((id: string) => {
-    setTasks((prev) => prev.map((t) => (t.id === id ? { ...t, done: !t.done } : t)))
-  }, [])
+  const toggleTask = useCallback(
+    (id: string) => {
+      const existing = tasks.find((t) => t.id === id)
+      if (!existing) return
+      const nextStatus = existing.done ? 'pending' : 'completed'
+      setTasks((prev) => prev.map((t) => (t.id === id ? { ...t, done: !t.done } : t)))
+      void updateWorkspaceTask(id, { status: nextStatus })
+        .then(() => refreshWorkspace())
+        .catch((err) => {
+          setWorkspaceError(formatWorkflowError(err))
+          void refreshWorkspace()
+        })
+    },
+    [tasks, refreshWorkspace],
+  )
 
-  const addTask: MokiState['addTask'] = useCallback((input) => {
-    setTasks((prev) => [{ id: `t-${Date.now()}`, done: false, ...input }, ...prev])
-  }, [])
+  const addTask: MokiState['addTask'] = useCallback(
+    async (input) => {
+      const created = await createWorkspaceTask({
+        title: input.title,
+        priority: input.priority,
+        due_label: input.due,
+        deadline: input.deadline ?? null,
+        duration_minutes: input.durationMinutes ?? 60,
+        agent: input.agent,
+      })
+      setTasks((prev) => [mapBackendTask(created), ...prev])
+      await refreshWorkspace()
+    },
+    [refreshWorkspace],
+  )
 
-  const removeTask = useCallback((id: string) => {
-    setTasks((prev) => prev.filter((t) => t.id !== id))
-  }, [])
+  const removeTask = useCallback(
+    (id: string) => {
+      setTasks((prev) => prev.filter((t) => t.id !== id))
+      void deleteWorkspaceTask(id)
+        .then(() => refreshWorkspace())
+        .catch((err) => {
+          setWorkspaceError(formatWorkflowError(err))
+          void refreshWorkspace()
+        })
+    },
+    [refreshWorkspace],
+  )
+
+  const addRoutine: MokiState['addRoutine'] = useCallback(
+    async (input) => {
+      const created = await createWorkspaceRoutine(input)
+      setRoutines((prev) => [...prev, created])
+      await refreshWorkspace()
+    },
+    [refreshWorkspace],
+  )
+
+  const removeRoutine = useCallback(
+    (id: string) => {
+      setRoutines((prev) => prev.filter((r) => r.id !== id))
+      void deleteWorkspaceRoutine(id)
+        .then(() => refreshWorkspace())
+        .catch((err) => {
+          setWorkspaceError(formatWorkflowError(err))
+          void refreshWorkspace()
+        })
+    },
+    [refreshWorkspace],
+  )
+
+  const addMemory: MokiState['addMemory'] = useCallback(
+    async (category, text) => {
+      const created = await createWorkspaceMemory({ category, text })
+      setMemories((prev) => [mapBackendMemory(created), ...prev])
+      await refreshWorkspace()
+    },
+    [refreshWorkspace],
+  )
+
+  const removeMemory = useCallback(
+    (id: string) => {
+      setMemories((prev) => prev.filter((m) => m.id !== id))
+      void deleteWorkspaceMemory(id)
+        .then(() => refreshWorkspace())
+        .catch((err) => {
+          setWorkspaceError(formatWorkflowError(err))
+          void refreshWorkspace()
+        })
+    },
+    [refreshWorkspace],
+  )
+
+  const generateWeeklyPlan = useCallback(
+    async (startDate?: string) => {
+      setWeeklyPlanLoading(true)
+      try {
+        const res = await createSunnyWeeklyPlan(startDate)
+        setWeeklyPlan(res)
+        setWorkspaceError(null)
+        await refreshWorkspace()
+      } catch (err) {
+        setWorkspaceError(formatWorkflowError(err))
+      } finally {
+        setWeeklyPlanLoading(false)
+      }
+    },
+    [refreshWorkspace],
+  )
+
+  const resolveWeeklyPlan = useCallback(
+    async (proposalId: string, decision: ApprovalDecision) => {
+      setWeeklyPlanLoading(true)
+      try {
+        await approveSunnyWeeklyPlan(proposalId, decision)
+        setWeeklyPlan(null)
+        setWorkspaceError(null)
+        await refreshWorkspace()
+      } catch (err) {
+        setWorkspaceError(formatWorkflowError(err))
+      } finally {
+        setWeeklyPlanLoading(false)
+      }
+    },
+    [refreshWorkspace],
+  )
 
   const clearChat = useCallback(() => {
     if (activeStreamRef.current) {
       activeStreamRef.current.abort()
       activeStreamRef.current = null
     }
-    creatingRunRef.current = false
+    inFlightRef.current = false
     pendingClarificationRef.current = null
+    approvingIdsRef.current.clear()
     setThinking(null)
     setMessages([])
   }, [])
 
-  const sendMessage = useCallback((text: string) => {
-    const trimmed = text.trim()
-    if (!trimmed || creatingRunRef.current) return
+  const sendMessage = useCallback(
+    (text: string) => {
+      const trimmed = text.trim()
+      if (!trimmed || inFlightRef.current) return
 
-    if (activeStreamRef.current) {
-      activeStreamRef.current.abort()
-      activeStreamRef.current = null
-    }
+      const parsed = parseSlashCommand(trimmed)
 
-    const controller = new AbortController()
-    activeStreamRef.current = controller
-    creatingRunRef.current = true
-
-    const pendingClarification = pendingClarificationRef.current
-
-const userMsgId = nextId()
-const mokiMsgId = pendingClarification?.mokiMsgId ?? nextId()
-
-    setMessages((prev) => {
-  const nextMessages: ChatMessage[] = [
-    ...prev,
-    { id: userMsgId, role: 'user', text: trimmed },
-  ]
-
-  if (!pendingClarification) {
-    nextMessages.push({
-      id: mokiMsgId,
-      role: 'moki',
-      text: 'Starting workflow run…',
-      agents: DEFAULT_THINKING_AGENTS,
-      runStatus: 'queued',
-      events: [],
-    })
-  }
-
-  return nextMessages
-})
-    setThinking(DEFAULT_THINKING_AGENTS)
-
-    const updateMokiMessage = (updater: (msg: ChatMessage) => ChatMessage) => {
-      setMessages((prev) => prev.map((m) => (m.id === mokiMsgId ? updater(m) : m)))
-    }
-
-    void (async () => {
-      let runId: string | null = null
-      try {
-        let activeRunId: string
-let lastEventId: number | undefined
-
-if (pendingClarification) {
-  await replyToRun(pendingClarification.runId, trimmed, {
-    signal: controller.signal,
-  })
-
-  if (controller.signal.aborted) return
-
-  activeRunId = pendingClarification.runId
-  lastEventId = pendingClarification.lastEventId
-  runId = activeRunId
-
-  updateMokiMessage((m) => ({
-    ...m,
-    runStatus: 'running',
-    error: undefined,
-  }))
-} else {
-  const created = await createRun(trimmed, { signal: controller.signal })
-
-  if (controller.signal.aborted) return
-
-  activeRunId = created.run_id
-  runId = activeRunId
-
-  updateMokiMessage((m) => ({
-    ...m,
-    runId: activeRunId,
-    runStatus: created.status,
-  }))
-}
-
-creatingRunRef.current = false
-
-await streamRunEvents(activeRunId, {
-  signal: controller.signal,
-  lastEventId,
-  onEvent: (event) => {
-            if (controller.signal.aborted) {
-  return
-}
-
-if (event.type === 'needs_clarification') {
-  pendingClarificationRef.current = {
-    runId: activeRunId,
-    mokiMsgId,
-    lastEventId: event.seq,
-  }
-}
-
-if (
-  event.type === 'plan_saved' ||
-  event.type === 'run_failed' ||
-  event.type === 'proposal_ready'
-) {
-  pendingClarificationRef.current = null
-}
-
-updateMokiMessage((m) => applyEventToMessage(m, event))
-            if (event.type === 'plan_saved') {
-  const savedTask = event.data.task
-
-  if (savedTask && typeof savedTask === 'object') {
-    setTasks((prev) => {
-      const task = savedTask as {
-        id: string
-        title: string
-        start: string
-        end: string
-        priority: Priority
+      const appendLocalReply = (reply: Omit<ChatMessage, 'id' | 'role'>) => {
+        const userMsgId = nextId()
+        const mokiMsgId = nextId()
+        setMessages((prev) => [
+          ...prev,
+          { id: userMsgId, role: 'user', text: trimmed },
+          { id: mokiMsgId, role: 'moki', ...reply },
+        ])
       }
 
-      if (prev.some((item) => item.id === task.id)) {
-        return prev
+      if (parsed.kind === 'help') {
+        appendLocalReply({ text: HELP_TEXT })
+        return
       }
 
-      return [
-        {
-          id: task.id,
-          title: task.title,
-          note: `${new Date(task.start).toLocaleDateString('en-IN', {
-  day: 'numeric',
-  month: 'short',
-})} · ${new Date(task.start).toLocaleTimeString('en-IN', {
-  hour: 'numeric',
-  minute: '2-digit',
-})} – ${new Date(task.end).toLocaleTimeString('en-IN', {
-  hour: 'numeric',
-  minute: '2-digit',
-})}`,
-          priority:
-  task.priority === 'high' || task.priority === 'medium' || task.priority === 'low'
-    ? task.priority
-    : 'medium',
-          due: new Date(task.start).toLocaleString('en-IN', {
-  day: 'numeric',
-  month: 'short',
-  hour: 'numeric',
-  minute: '2-digit',
-}),
-          agent: 'planner',
-          done: false,
-        },
-        ...prev,
-      ]
-    })
-  }
-}
-
-            if (
-              event.type === 'proposal_ready' ||
-              event.type === 'plan_saved' ||
-              event.type === 'run_failed'||
-              event.type === 'needs_clarification'
-            ) {
-              if (activeStreamRef.current === controller) {
-                setThinking(null)
-              }
-            }
-          },
+      if (parsed.kind === 'unknown') {
+        appendLocalReply({
+          text: `Unknown command "${parsed.command}".\n\n${HELP_TEXT}`,
+          error: `Unsupported slash command: ${parsed.command}`,
         })
-
-        if (!controller.signal.aborted && activeStreamRef.current === controller) {
-          setThinking(null)
-          activeStreamRef.current = null
-        }
-      } catch (err) {
-        creatingRunRef.current = false
-        if (controller.signal.aborted || isAbortError(err)) {
-          return
-        }
-
-        const errorMessage = formatWorkflowError(err)
-        updateMokiMessage((m) => ({
-          ...m,
-          runId: m.runId ?? runId ?? undefined,
-          runStatus: m.runStatus === 'awaiting_approval' || m.runStatus === 'completed' ? m.runStatus : 'failed',
-          error: errorMessage,
-        }))
-
-        if (activeStreamRef.current === controller) {
-          setThinking(null)
-          activeStreamRef.current = null
-        }
+        return
       }
-    })()
-  }, [])
+
+      if (parsed.kind === 'scout' && !parsed.query) {
+        appendLocalReply({
+          agents: ['research'],
+          text: 'Please provide a question for Scout, e.g. `/scout latest AI agent frameworks`.',
+        })
+        return
+      }
+
+      if (parsed.kind === 'echo' && !parsed.instruction) {
+        appendLocalReply({
+          agents: ['communication'],
+          text: 'Please provide a writing instruction for Echo, e.g. `/echo Write a polite follow-up email to my team`.',
+        })
+        return
+      }
+
+      if (parsed.kind === 'pip' && !parsed.task) {
+        appendLocalReply({
+          agents: ['task'],
+          text: 'Please provide a task for Pip, e.g. `/pip Schedule design review tomorrow at 3 PM for 1 hour`.',
+        })
+        return
+      }
+
+      if (parsed.kind === 'sunny' && parsed.invalidArg) {
+        appendLocalReply({
+          agents: ['planner'],
+          text: `Invalid date "${parsed.invalidArg}" for /sunny. Use \`/sunny\` or \`/sunny YYYY-MM-DD\`.`,
+          error: 'Invalid date format for /sunny.',
+        })
+        return
+      }
+
+      if (activeStreamRef.current) {
+        activeStreamRef.current.abort()
+        activeStreamRef.current = null
+      }
+
+      const controller = new AbortController()
+      activeStreamRef.current = controller
+      inFlightRef.current = true
+
+      const updateMessageById = (id: string, updater: (msg: ChatMessage) => ChatMessage) => {
+        setMessages((prev) => prev.map((m) => (m.id === id ? updater(m) : m)))
+      }
+
+      if (parsed.kind === 'scout' || parsed.kind === 'echo' || parsed.kind === 'sunny') {
+        pendingClarificationRef.current = null
+        const userMsgId = nextId()
+        const mokiMsgId = nextId()
+        const agentList: AgentId[] =
+          parsed.kind === 'scout'
+            ? ['research']
+            : parsed.kind === 'echo'
+              ? ['communication']
+              : ['planner']
+        const loadingText =
+          parsed.kind === 'scout'
+            ? 'Researching the web with Scout…'
+            : parsed.kind === 'echo'
+              ? 'Drafting with Echo…'
+              : 'Building your weekly plan with Sunny…'
+
+        setMessages((prev) => [
+          ...prev,
+          { id: userMsgId, role: 'user', text: trimmed },
+          {
+            id: mokiMsgId,
+            role: 'moki',
+            text: loadingText,
+            agents: agentList,
+            runStatus: 'running',
+          },
+        ])
+        setThinking(agentList)
+
+        void (async () => {
+          try {
+            if (parsed.kind === 'scout') {
+              const res = await executeAgent('scout', parsed.query, { signal: controller.signal })
+              if (controller.signal.aborted) return
+              updateMessageById(mokiMsgId, (m) => ({
+                ...m,
+                text: res.answer,
+                sources: res.sources,
+                runStatus: 'completed',
+                error: undefined,
+              }))
+              await refreshWorkspace()
+            } else if (parsed.kind === 'echo') {
+              const res = await executeAgent('echo', parsed.instruction, { signal: controller.signal })
+              if (controller.signal.aborted) return
+              updateMessageById(mokiMsgId, (m) => ({
+                ...m,
+                text: res.answer,
+                runStatus: 'completed',
+                error: undefined,
+              }))
+              await refreshWorkspace()
+            } else {
+              const res = await createSunnyWeeklyPlan(parsed.startDate, { signal: controller.signal })
+              if (controller.signal.aborted) return
+              setWeeklyPlan(res)
+              const formatted = formatSunnyPlanText(res)
+              updateMessageById(mokiMsgId, (m) => ({
+                ...m,
+                text: formatted.text,
+                bullets: formatted.bullets,
+                sunnyProposalId: res.proposal_id,
+                runStatus: res.requires_approval ? 'awaiting_approval' : 'completed',
+                error: undefined,
+              }))
+              await refreshWorkspace()
+            }
+          } catch (err) {
+            if (controller.signal.aborted || isAbortError(err)) {
+              return
+            }
+            const errorMessage = formatWorkflowError(err)
+            updateMessageById(mokiMsgId, (m) => ({
+              ...m,
+              text: '',
+              runStatus: 'failed',
+              error: errorMessage,
+            }))
+          } finally {
+            if (activeStreamRef.current === controller) {
+              activeStreamRef.current = null
+              setThinking(null)
+            }
+            inFlightRef.current = false
+          }
+        })()
+        return
+      }
+
+      // Existing Pip / ordinary Moki SSE workflow (/pip <task> or plain text)
+      const isExplicitPip = parsed.kind === 'pip'
+      if (isExplicitPip) {
+        pendingClarificationRef.current = null
+      }
+      const workflowMessage = isExplicitPip ? parsed.task : parsed.message
+      const pendingClarification = isExplicitPip ? null : pendingClarificationRef.current
+      const workflowAgents: AgentId[] = isExplicitPip ? ['task'] : DEFAULT_THINKING_AGENTS
+
+      const userMsgId = nextId()
+      const mokiMsgId = pendingClarification?.mokiMsgId ?? nextId()
+
+      setMessages((prev) => {
+        const nextMessages: ChatMessage[] = [
+          ...prev,
+          { id: userMsgId, role: 'user', text: trimmed },
+        ]
+
+        if (!pendingClarification) {
+          nextMessages.push({
+            id: mokiMsgId,
+            role: 'moki',
+            text: 'Starting workflow run…',
+            agents: workflowAgents,
+            runStatus: 'queued',
+            events: [],
+          })
+        }
+
+        return nextMessages
+      })
+      setThinking(workflowAgents)
+
+      void (async () => {
+        let runId: string | null = null
+        try {
+          let activeRunId: string
+          let lastEventId: number | undefined
+
+          if (pendingClarification) {
+            await replyToRun(pendingClarification.runId, workflowMessage, {
+              signal: controller.signal,
+            })
+
+            if (controller.signal.aborted) return
+
+            activeRunId = pendingClarification.runId
+            lastEventId = pendingClarification.lastEventId
+            runId = activeRunId
+
+            updateMessageById(mokiMsgId, (m) => ({
+              ...m,
+              runStatus: 'running',
+              error: undefined,
+            }))
+          } else {
+            const created = await createRun(workflowMessage, { signal: controller.signal })
+
+            if (controller.signal.aborted) return
+
+            activeRunId = created.run_id
+            runId = activeRunId
+
+            updateMessageById(mokiMsgId, (m) => ({
+              ...m,
+              runId: activeRunId,
+              runStatus: created.status,
+            }))
+          }
+
+          await streamRunEvents(activeRunId, {
+            signal: controller.signal,
+            lastEventId,
+            onEvent: (event) => {
+              if (controller.signal.aborted) {
+                return
+              }
+
+              if (event.type === 'needs_clarification') {
+                pendingClarificationRef.current = {
+                  runId: activeRunId,
+                  mokiMsgId,
+                  lastEventId: event.seq,
+                }
+              }
+
+              if (
+                event.type === 'plan_saved' ||
+                event.type === 'run_failed' ||
+                event.type === 'proposal_ready'
+              ) {
+                pendingClarificationRef.current = null
+              }
+
+              updateMessageById(mokiMsgId, (m) => applyEventToMessage(m, event))
+
+              if (event.type === 'plan_saved') {
+                void refreshWorkspace()
+              }
+
+              if (
+                event.type === 'proposal_ready' ||
+                event.type === 'plan_saved' ||
+                event.type === 'run_failed' ||
+                event.type === 'needs_clarification'
+              ) {
+                if (activeStreamRef.current === controller) {
+                  setThinking(null)
+                }
+              }
+            },
+          })
+        } catch (err) {
+          if (controller.signal.aborted || isAbortError(err)) {
+            return
+          }
+
+          const errorMessage = formatWorkflowError(err)
+          updateMessageById(mokiMsgId, (m) => ({
+            ...m,
+            runId: m.runId ?? runId ?? undefined,
+            runStatus:
+              m.runStatus === 'awaiting_approval' || m.runStatus === 'completed'
+                ? m.runStatus
+                : 'failed',
+            error: errorMessage,
+          }))
+        } finally {
+          if (activeStreamRef.current === controller) {
+            setThinking(null)
+            activeStreamRef.current = null
+          }
+          inFlightRef.current = false
+        }
+      })()
+    },
+    [refreshWorkspace],
+  )
+
+  const submitApproval = useCallback(
+    (messageId: string, decision: ApprovalDecision) => {
+      if (approvingIdsRef.current.has(messageId)) return
+
+      const targetMsg = messagesRef.current.find((m) => m.id === messageId)
+      if (!targetMsg || targetMsg.runStatus !== 'awaiting_approval' || targetMsg.approvalDecision) {
+        return
+      }
+
+      const updateTarget = (updater: (msg: ChatMessage) => ChatMessage) => {
+        setMessages((prev) => prev.map((m) => (m.id === messageId ? updater(m) : m)))
+      }
+
+      // Sunny weekly plan proposal approval
+      if (targetMsg.sunnyProposalId) {
+        const proposalId = targetMsg.sunnyProposalId
+        approvingIdsRef.current.add(messageId)
+        updateTarget((m) => ({ ...m, approvalSubmitting: true, error: undefined }))
+
+        void (async () => {
+          try {
+            const res = await approveSunnyWeeklyPlan(proposalId, decision)
+            setWeeklyPlan(null)
+            updateTarget((m) => ({
+              ...m,
+              approvalSubmitting: false,
+              approvalDecision: decision,
+              runStatus: res.status === 'approved' ? 'completed' : 'failed',
+              text:
+                res.status === 'approved'
+                  ? `Weekly plan approved and applied (${res.updated_tasks ?? 0} task(s) scheduled).`
+                  : 'Weekly plan rejected — no schedule changes were made.',
+              error: undefined,
+            }))
+            await refreshWorkspace()
+          } catch (err) {
+            updateTarget((m) => ({
+              ...m,
+              approvalSubmitting: false,
+              error: formatWorkflowError(err),
+            }))
+          } finally {
+            approvingIdsRef.current.delete(messageId)
+          }
+        })()
+        return
+      }
+
+      // Pip / Moki run proposal approval
+      const runId = targetMsg.runId
+      const proposalId = getProposalIdFromEvents(targetMsg.events)
+      if (!runId || !proposalId) {
+        return
+      }
+
+      approvingIdsRef.current.add(messageId)
+      updateTarget((m) => ({ ...m, approvalSubmitting: true, error: undefined }))
+
+      const lastSeq = (targetMsg.events ?? []).reduce((max, evt) => Math.max(max, evt.seq), 0)
+
+      void (async () => {
+        try {
+          const confirmed = await approveProposal(runId, proposalId, decision)
+
+          updateTarget((m) => ({
+            ...m,
+            approvalSubmitting: false,
+            approvalDecision: confirmed.decision,
+            runStatus: confirmed.status,
+            error: undefined,
+          }))
+
+          try {
+            await streamRunEvents(runId, {
+              lastEventId: lastSeq > 0 ? lastSeq : undefined,
+              onEvent: (event) => {
+                updateTarget((m) => applyEventToMessage(m, event))
+              },
+            })
+          } catch {
+            // Backend already confirmed the approval decision; keep confirmed status.
+          }
+          await refreshWorkspace()
+        } catch (err) {
+          updateTarget((m) => ({
+            ...m,
+            approvalSubmitting: false,
+            error: formatWorkflowError(err),
+          }))
+        } finally {
+          approvingIdsRef.current.delete(messageId)
+        }
+      })()
+    },
+    [refreshWorkspace],
+  )
 
   const value = useMemo(
-    () => ({ view, setView, tasks, toggleTask, addTask, removeTask, messages, thinking, sendMessage, clearChat }),
-    [view, setView, tasks, toggleTask, addTask, removeTask, messages, thinking, sendMessage, clearChat],
+    () => ({
+      view,
+      setView,
+      workspaceUser,
+      workspaceLoading,
+      workspaceError,
+      refreshWorkspace,
+      tasks,
+      routines,
+      memories,
+      activities,
+      weeklyPlan,
+      weeklyPlanLoading,
+      toggleTask,
+      addTask,
+      removeTask,
+      addRoutine,
+      removeRoutine,
+      addMemory,
+      removeMemory,
+      generateWeeklyPlan,
+      resolveWeeklyPlan,
+      messages,
+      thinking,
+      sendMessage,
+      submitApproval,
+      clearChat,
+    }),
+    [
+      view,
+      setView,
+      workspaceUser,
+      workspaceLoading,
+      workspaceError,
+      refreshWorkspace,
+      tasks,
+      routines,
+      memories,
+      activities,
+      weeklyPlan,
+      weeklyPlanLoading,
+      toggleTask,
+      addTask,
+      removeTask,
+      addRoutine,
+      removeRoutine,
+      addMemory,
+      removeMemory,
+      generateWeeklyPlan,
+      resolveWeeklyPlan,
+      messages,
+      thinking,
+      sendMessage,
+      submitApproval,
+      clearChat,
+    ],
   )
 
   return <MokiContext.Provider value={value}>{children}</MokiContext.Provider>

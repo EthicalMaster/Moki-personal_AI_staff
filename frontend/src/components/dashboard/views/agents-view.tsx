@@ -7,15 +7,15 @@ import { agents, type AgentId } from '@/lib/moki-data'
 import { useMoki } from '../moki-store'
 import { PageHeader } from '../shared'
 
-const starterPrompts: Record<AgentId, string> = {
-  research: 'Research and compare project-management tools for my team',
-  planner: 'Plan my week around Friday’s pitch',
-  task: 'Organise my tasks for today',
-  communication: 'Write a reply to Priya about the proposal',
+const starterCommands: Record<AgentId, string> = {
+  research: '/scout Compare Notion, Linear, and Asana for small product teams',
+  planner: '/sunny',
+  task: '/pip Schedule a 1-hour project review tomorrow at 10 AM',
+  communication: '/echo Write a clear, warm weekly status update email for my team',
 }
 
 export function AgentsView() {
-  const { setView, sendMessage } = useMoki()
+  const { setView, sendMessage, activities, thinking } = useMoki()
   const [paused, setPaused] = useState<Record<AgentId, boolean>>({
     research: false,
     planner: false,
@@ -28,12 +28,16 @@ export function AgentsView() {
       <PageHeader
         eyebrow="My Agents"
         title="Your crew, at your service."
-        description="Each agent has its own strengths. Pause one any time, or give it a job directly."
+        description="Each specialist runs a real backend workflow. Pause one any time, or hand it a job directly."
       />
       <ul className="grid gap-5 md:grid-cols-2">
         {agents.map((a) => {
           const Icon = a.icon
           const isPaused = paused[a.id]
+          const isWorking = Boolean(thinking?.includes(a.id))
+          const agentLogs = activities.filter((item) => item.agent === a.id)
+          const latestAction = agentLogs[0]?.text
+
           return (
             <li
               key={a.id}
@@ -76,10 +80,12 @@ export function AgentsView() {
                   </label>
                 </div>
                 <p className="mt-3 text-sm leading-relaxed text-plum/80">{a.description}</p>
-                <p className="mt-2 font-rounded text-sm italic text-plum-soft">
-                  {'“'}
-                  {a.personality}
-                  {'”'}
+                <p className="mt-2 font-rounded text-xs text-plum-soft">
+                  {isWorking
+                    ? 'Currently working…'
+                    : latestAction
+                      ? `Last action: ${latestAction}`
+                      : `Ready · ${agentLogs.length} actions logged`}
                 </p>
                 <ul className="mt-4 flex flex-wrap gap-1.5" aria-label={`${a.nickname} skills`}>
                   {a.skills.map((s) => (
@@ -90,9 +96,9 @@ export function AgentsView() {
                 </ul>
                 <button
                   type="button"
-                  disabled={isPaused}
+                  disabled={isPaused || !!thinking}
                   onClick={() => {
-                    sendMessage(starterPrompts[a.id])
+                    sendMessage(starterCommands[a.id])
                     setView('chat')
                   }}
                   className="mt-5 self-start rounded-full bg-plum px-4 py-2 text-sm font-semibold text-ivory transition-transform hover:-translate-y-0.5 disabled:opacity-40"

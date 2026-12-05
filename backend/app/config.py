@@ -35,6 +35,13 @@ class Settings(BaseSettings):
     supabase_secret_key: SecretStr | None = None
     google_api_key: SecretStr | None = None
     groq_api_key: SecretStr | None = None
+    tavily_api_key: SecretStr | None = None
+
+    groq_model: str = "openai/gpt-oss-120b"
+    gemini_model: str = "gemini-3.5-flash-lite"
+    ai_timeout_seconds: float = Field(default=30.0, gt=0.0)
+    tavily_timeout_seconds: float = Field(default=15.0, gt=0.0)
+    tavily_max_results: int = Field(default=5, ge=1, le=10)
 
     @model_validator(mode="after")
     def validate_safety_guards(self) -> "Settings":

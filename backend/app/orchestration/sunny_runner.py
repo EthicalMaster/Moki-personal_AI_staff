@@ -54,6 +54,13 @@ class SunnyRunner:
         async with self._lock:
             self._pending[proposal_id] = proposal
 
+        if hasattr(self._tasks, "add_activity_for_user"):
+            await self._tasks.add_activity_for_user(
+                owner_id,
+                agent="planner",
+                text=f"Generated weekly plan ({plan['week_start']} to {plan['week_end']}) awaiting approval",
+            )
+
         return {
             key: value
             for key, value in proposal.items()
@@ -86,6 +93,12 @@ class SunnyRunner:
 
             if decision == "reject":
                 del self._pending[proposal_id]
+                if hasattr(self._tasks, "add_activity_for_user"):
+                    await self._tasks.add_activity_for_user(
+                        owner_id,
+                        agent="planner",
+                        text="Rejected weekly plan proposal",
+                    )
 
                 return {
                     "proposal_id": proposal_id,
@@ -116,9 +129,16 @@ class SunnyRunner:
 
             del self._pending[proposal_id]
 
-            return {
-                "proposal_id": proposal_id,
-                "status": "approved",
-                "applied": True,
-                "updated_tasks": len(updates),
-            }
+        if hasattr(self._tasks, "add_activity_for_user"):
+            await self._tasks.add_activity_for_user(
+                owner_id,
+                agent="planner",
+                text=f"Applied weekly plan ({len(updates)} task(s) scheduled)",
+            )
+
+        return {
+            "proposal_id": proposal_id,
+            "status": "approved",
+            "applied": True,
+            "updated_tasks": len(updates),
+        }

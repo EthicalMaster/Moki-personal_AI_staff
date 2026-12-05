@@ -19,14 +19,31 @@ export function AddTaskForm({ onDone }: { onDone?: () => void }) {
   const [title, setTitle] = useState('')
   const [priority, setPriority] = useState<Priority>('medium')
   const [due, setDue] = useState('Today')
+  const [durationMinutes, setDurationMinutes] = useState(60)
   const [agent, setAgent] = useState<AgentId>('task')
+  const [submitting, setSubmitting] = useState(false)
+  const [error, setError] = useState<string | null>(null)
 
-  function submit(e: React.FormEvent) {
+  async function submit(e: React.FormEvent) {
     e.preventDefault()
-    if (!title.trim()) return
-    addTask({ title: title.trim(), priority, due, agent })
-    setTitle('')
-    onDone?.()
+    if (!title.trim() || submitting) return
+    setSubmitting(true)
+    setError(null)
+    try {
+      await addTask({
+        title: title.trim(),
+        priority,
+        due,
+        agent,
+        durationMinutes,
+      })
+      setTitle('')
+      onDone?.()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to save task.')
+    } finally {
+      setSubmitting(false)
+    }
   }
 
   return (
@@ -48,11 +65,11 @@ export function AddTaskForm({ onDone }: { onDone?: () => void }) {
         autoFocus
         value={title}
         onChange={(e) => setTitle(e.target.value)}
-        placeholder="e.g. Book flights for the Goa trip"
+        placeholder="e.g. Review sprint deliverables"
         className="mt-3 w-full rounded-2xl border border-input bg-ivory px-4 py-3 text-plum placeholder:text-plum-soft/70 focus:border-lavender-deep focus:outline-none focus:ring-4 focus:ring-lavender/50"
       />
 
-      <div className="mt-4 grid gap-4 sm:grid-cols-3">
+      <div className="mt-4 grid gap-4 sm:grid-cols-4">
         <fieldset>
           <legend className="mb-2 font-rounded text-xs text-plum-soft">Priority</legend>
           <div className="flex gap-1.5">
@@ -90,6 +107,22 @@ export function AddTaskForm({ onDone }: { onDone?: () => void }) {
         </div>
 
         <div>
+          <label htmlFor="task-duration" className="mb-2 block font-rounded text-xs text-plum-soft">
+            Duration (min)
+          </label>
+          <input
+            id="task-duration"
+            type="number"
+            min={5}
+            max={480}
+            step={5}
+            value={durationMinutes}
+            onChange={(e) => setDurationMinutes(Math.max(5, Number(e.target.value) || 60))}
+            className="w-full rounded-full border border-input bg-ivory px-3 py-1.5 text-sm text-plum focus:outline-none focus:ring-4 focus:ring-lavender/50"
+          />
+        </div>
+
+        <div>
           <label htmlFor="task-agent" className="mb-2 block font-rounded text-xs text-plum-soft">
             Assign to
           </label>
@@ -108,13 +141,19 @@ export function AddTaskForm({ onDone }: { onDone?: () => void }) {
         </div>
       </div>
 
+      {error && (
+        <p role="alert" className="mt-3 text-sm text-destructive">
+          {error}
+        </p>
+      )}
+
       <button
         type="submit"
-        disabled={!title.trim()}
+        disabled={!title.trim() || submitting}
         className="mt-5 inline-flex items-center gap-2 rounded-full bg-plum px-5 py-2.5 text-sm font-semibold text-ivory transition-all hover:-translate-y-0.5 disabled:translate-y-0 disabled:opacity-40"
       >
         <Plus className="size-4" aria-hidden="true" />
-        Add task
+        {submitting ? 'Saving…' : 'Add task'}
       </button>
     </form>
   )
