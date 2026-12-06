@@ -45,16 +45,17 @@ Your job in this step is ONLY to produce a structured JSON execution plan for th
 Available specialist agents (use ONLY these exact lowercase names):
 - "scout": Live web research via Tavily. Use when current facts, comparisons, documentation, or verified external sources are needed.
 - "echo": Writing, emails, professional updates, rewriting, summarising, and tone adjustments. Use when text needs to be drafted, refined, or summarised.
-- "pip": Single-task extraction, scheduling, prioritisation, and calendar clash detection. Use when the user wants to add or schedule a specific task or event.
+- "pip": Single-task scheduling, rescheduling/shifting existing tasks, completing, or deleting tasks, prioritisation, and calendar clash detection. Use when the user wants to add, move, shift, reschedule, complete, or cancel a task or event.
 - "sunny": Weekly planning and time-blocking flexible tasks around protected routines. Use when the user asks to organise/plan their week or optimize their weekly schedule.
 
 Rules:
 1. Select ONLY the specialists genuinely needed. Do NOT include agents just to look busy.
-2. If the request is a simple greeting or general question about what Moki can do that needs no specialist, return tasks=[], required_agents=[], and a helpful "direct_response".
-3. If critical information is missing before any specialist can act (for example, completely ambiguous intent), set "needs_clarification": true and provide one short "clarification_question" with tasks=[]. (Note: if the user asks to schedule a task and only time/duration is missing, you may delegate to "pip" so Pip's structured clarification handles missing task fields.)
-4. Express dependencies with "depends_on" using exact task_id strings. Independent tasks should have depends_on=[] so they run concurrently.
-5. Never invent facts or claim work is already done.
-6. Return valid JSON ONLY (no markdown fences) with this exact shape:
+2. ALWAYS inspect `current_datetime`, `pending_tasks`, and `recent_conversation` in Workspace context when the user sends a follow-up (for example: "shift that task to day after tomorrow at the same time", "cancel it", "mark it done", "move it instead of tomorrow"). Resolve pronouns ("it", "that task", "same time") from `recent_conversation` and `pending_tasks` and pass a clear, self-contained instruction to "pip" naming the exact task title/ID and the requested change.
+3. If the request is a simple greeting or general question about what Moki can do that needs no specialist, return tasks=[], required_agents=[], and a helpful "direct_response".
+4. If critical information is missing before any specialist can act (for example, completely ambiguous intent), set "needs_clarification": true and provide one short "clarification_question" with tasks=[]. (Note: if the user asks to schedule or reschedule a task and only time/duration/target is missing, delegate to "pip" so Pip's structured clarification handles it.)
+5. Express dependencies with "depends_on" using exact task_id strings. Independent tasks should have depends_on=[] so they run concurrently.
+6. Never invent facts or claim work is already done.
+7. Return valid JSON ONLY (no markdown fences) with this exact shape:
 {
   "goal": "concise statement of user goal",
   "needs_clarification": false,
@@ -201,7 +202,12 @@ class MokiCoordinator:
             raise asyncio.CancelledError(f"Run {run_id} was cancelled.")
         await self._store.append_event(run_id, event_type, data)  # type: ignore[arg-type]
 
-    async def _build_workspace_snapshot(self, user_id: str) -> dict[str, Any]:
+    async def _build_workspace_snapshot(
+        self,
+        user_id: str,
+        *,
+        current_run_id: str | None = None,
+    ) -> dict[str, Any]:
         tasks = await self._tasks.list_for_user(user_id) if self._tasks is not None else []
         pending = [t for t in tasks if t.get("status") != "completed"]
         routines = (
@@ -227,9 +233,66 @@ class MokiCoordinator:
                     "proactive_suggestions": profile.agent_preferences.moki.proactive_suggestions,
                 }
                 agent_prefs = profile.agent_preferences.model_dump()
+
+        recent_conversation: list[dict[str, Any]] = []
+        if hasattr(self._store, "list_runs"):
+            try:
+                recent_runs = await self._store.list_runs(user_id, limit=6)
+                for run in recent_runs:
+                    if current_run_id and run.run_id == current_run_id:
+                        continue
+                    turn_summary = ""
+                    if hasattr(self._store, "list_events"):
+                        try:
+                            evts = await self._store.list_events(run.run_id)
+                            for evt in reversed(evts):
+                                if evt.type in (
+                                    "final_response_ready",
+                                    "plan_saved",
+                                    "proposal_ready",
+                                    "needs_clarification",
+                                ):
+                                    turn_summary = str(
+                                        evt.data.get("summary")
+                                        or evt.data.get("answer")
+                                        or evt.data.get("message")
+                                        or evt.data.get("question")
+                                        or ""
+                                    )[:300]
+                                    break
+                        except Exception:
+                            pass
+                    recent_conversation.append(
+                        {
+                            "user_message": run.message,
+                            "status": run.status,
+                            "outcome": turn_summary,
+                        }
+                    )
+                    if len(recent_conversation) >= 5:
+                        break
+            except Exception:
+                pass
+        recent_conversation.reverse()
+
         return {
+            "current_datetime": datetime.now().astimezone().isoformat(timespec="seconds"),
             "pending_tasks_count": len(pending),
             "pending_task_titles": [t.get("title", "") for t in pending[:8]],
+            "pending_tasks": [
+                {
+                    "id": t.get("id"),
+                    "title": t.get("title"),
+                    "start": t.get("start"),
+                    "end": t.get("end"),
+                    "duration_minutes": t.get("duration_minutes"),
+                    "deadline": t.get("deadline"),
+                    "task_type": t.get("task_type"),
+                    "priority": t.get("priority"),
+                }
+                for t in pending[:15]
+            ],
+            "recent_conversation": recent_conversation,
             "routines_count": len(routines),
             "memories": [
                 {"category": m.get("category"), "text": m.get("text")}
@@ -522,6 +585,9 @@ class MokiCoordinator:
         upstream_records: dict[str, SpecialistTaskRecord],
         workspace_memories: list[dict[str, Any]],
         agent_preferences: dict[str, Any] | None = None,
+        pending_tasks: list[dict[str, Any]] | None = None,
+        recent_conversation: list[dict[str, Any]] | None = None,
+        original_user_message: str | None = None,
     ) -> SpecialistTaskRecord:
         upstream_outputs = {
             dep_id: {
@@ -551,6 +617,9 @@ class MokiCoordinator:
                 "upstream_outputs": upstream_outputs,
                 "workspace_memories": workspace_memories,
                 "agent_preferences": agent_preferences or {},
+                "pending_tasks": pending_tasks or [],
+                "recent_conversation": recent_conversation or [],
+                "original_user_message": original_user_message or user_message,
             },
             dependencies=list(task.depends_on),
             attempt_number=1,
@@ -944,7 +1013,10 @@ class MokiCoordinator:
             },
         )
 
-        workspace_snapshot = await self._build_workspace_snapshot(owner_id)
+        workspace_snapshot = await self._build_workspace_snapshot(
+            owner_id,
+            current_run_id=run_id,
+        )
         plan = await self._create_validated_plan(
             user_message=message,
             workspace_snapshot=workspace_snapshot,
@@ -1115,6 +1187,9 @@ class MokiCoordinator:
                         },
                         workspace_memories=memories,
                         agent_preferences=workspace_snapshot.get("agent_preferences"),
+                        pending_tasks=workspace_snapshot.get("pending_tasks"),
+                        recent_conversation=workspace_snapshot.get("recent_conversation"),
+                        original_user_message=message,
                     )
                     for task in runnable_batch
                 ],

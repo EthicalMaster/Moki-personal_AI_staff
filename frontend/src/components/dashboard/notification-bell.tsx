@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react'
 import {
   AlertCircle,
   Bell,
+  BellRing,
   CalendarClock,
   Check,
   CheckCheck,
@@ -12,6 +13,7 @@ import {
   Trash2,
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
+import { fetchPushConfig, registerPushSubscription } from '@/workflow/client'
 import type { NotificationItem, NotificationType } from '@/workflow/types'
 import { useMoki, type View } from './moki-store'
 
@@ -63,7 +65,56 @@ export function NotificationBell({ align = 'right' }: { align?: 'left' | 'right'
     setView,
   } = useMoki()
   const [open, setOpen] = useState(false)
+  const [pushStatusMsg, setPushStatusMsg] = useState<string | null>(null)
+  const [pushBusy, setPushBusy] = useState(false)
   const containerRef = useRef<HTMLDivElement>(null)
+
+  async function enableLockScreenAlerts() {
+    if (typeof window === 'undefined' || !('Notification' in window)) {
+      setPushStatusMsg('Browser notifications are unavailable on this device.')
+      return
+    }
+    setPushBusy(true)
+    try {
+      const perm = await Notification.requestPermission()
+      if (perm !== 'granted') {
+        setPushStatusMsg('Notification permission denied in browser settings.')
+        return
+      }
+      if ('serviceWorker' in navigator) {
+        const reg = await navigator.serviceWorker.register('/sw.js')
+        try {
+          const cfg = await fetchPushConfig()
+          if (cfg.push_ready && cfg.vapid_public_key && 'pushManager' in reg) {
+            const sub = await reg.pushManager.subscribe({
+              userVisibleOnly: true,
+              applicationServerKey: cfg.vapid_public_key,
+            })
+            const jsonSub = sub.toJSON()
+            if (jsonSub.endpoint) {
+              await registerPushSubscription({
+                endpoint: jsonSub.endpoint,
+                keys: (jsonSub.keys as Record<string, string>) ?? {},
+              })
+            }
+            setPushStatusMsg('Lock-screen Web Push alerts active!')
+            return
+          }
+        } catch {
+          // Fall back cleanly to registered Service Worker notification check.
+        }
+        await reg.showNotification('Moki Alerts Enabled', {
+          body: 'Background service worker is ready for task & schedule reminders.',
+          icon: '/images/moki-mascot.png',
+        })
+        setPushStatusMsg('Service worker registered (set VAPID keys on backend for offline lock-screen push).')
+      } else {
+        setPushStatusMsg('Desktop browser alerts enabled.')
+      }
+    } finally {
+      setPushBusy(false)
+    }
+  }
 
   useEffect(() => {
     if (!open) return
@@ -137,6 +188,23 @@ export function NotificationBell({ align = 'right' }: { align?: 'left' | 'right'
                 <CheckCheck className="size-3.5" aria-hidden="true" />
                 Mark all read
               </button>
+            )}
+          </div>
+
+          <div className="flex items-center justify-between gap-2 border-b border-border bg-white px-4 py-2">
+            <button
+              type="button"
+              disabled={pushBusy}
+              onClick={() => void enableLockScreenAlerts()}
+              className="inline-flex items-center gap-1.5 rounded-full border border-border bg-ivory px-3 py-1 font-rounded text-[11px] font-medium text-plum hover:bg-lavender/35 disabled:opacity-50"
+            >
+              <BellRing className="size-3" aria-hidden="true" />
+              {pushBusy ? 'Enabling…' : 'Enable Lock-Screen Push'}
+            </button>
+            {pushStatusMsg && (
+              <span className="truncate text-[10px] text-plum-soft" title={pushStatusMsg}>
+                {pushStatusMsg}
+              </span>
             )}
           </div>
 

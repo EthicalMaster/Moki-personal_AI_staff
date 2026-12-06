@@ -150,9 +150,15 @@ export type SunnyWeeklyPlanResponse = {
     unscheduled_tasks: Array<{ id?: string; title: string; reason: string }>
     requires_approval: boolean
     applied: boolean
+    source_email?: string | null
+    work_email_kind?: 'student' | 'organizational' | null
+    filtered_personal_count?: number
   }
   requires_approval: boolean
   applied: boolean
+  source_email?: string | null
+  work_email_kind?: 'student' | 'organizational' | null
+  filtered_personal_count?: number
 }
 
 export type SunnyApprovalResponse = {
@@ -283,6 +289,9 @@ export type IntegrationPermissions = {
   gmail_notifications_interest: boolean
   google_calendar_interest: boolean
   external_data_access_active: boolean
+  work_email?: string | null
+  work_email_kind?: 'student' | 'organizational' | null
+  work_email_verified_at?: string | null
 }
 
 export type UserProfileRecord = {

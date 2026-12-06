@@ -6,10 +6,11 @@ from datetime import datetime
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, Field
 
-from app.api.deps import get_current_principal
+from app.api.deps import get_current_principal, get_settings
 from app.api.schemas import ErrorResponse
+from app.config import Settings
 from app.security import Principal
 from app.storage.interfaces import NotificationRecord, NotificationStore, NotificationType
 
@@ -120,6 +121,64 @@ async def mark_all_notifications_read(
     """Mark all notifications owned by the authenticated user as read."""
     updated_count = await store.mark_all_read(principal.user_id)
     return MarkAllReadResponse(updated_count=updated_count)
+
+
+class PushSubscriptionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    endpoint: str = Field(..., min_length=10, max_length=2000)
+    keys: dict[str, str] = Field(default_factory=dict)
+
+
+@router.get("/push-config")
+async def get_push_config(
+    request: Request,
+    principal: Principal = Depends(get_current_principal),
+    settings: Settings = Depends(get_settings),
+) -> dict[str, Any]:
+    """Return Web Push VAPID readiness and current device subscription count for caller."""
+    subs: dict[str, list[dict[str, Any]]] = getattr(request.app.state, "push_subscriptions", {})
+    user_subs = subs.get(principal.user_id, [])
+    vapid_pub = (settings.vapid_public_key or "").strip() or None
+    vapid_priv = settings.vapid_private_key is not None and bool(settings.vapid_private_key.get_secret_value().strip())
+    return {
+        "vapid_public_key": vapid_pub,
+        "push_ready": bool(vapid_pub and vapid_priv),
+        "subscribed_devices": len(user_subs),
+    }
+
+
+@router.post("/push-subscribe", status_code=status.HTTP_201_CREATED)
+async def register_push_subscription(
+    payload: PushSubscriptionRequest,
+    request: Request,
+    principal: Principal = Depends(get_current_principal),
+) -> dict[str, Any]:
+    """Store a caller's Web Push subscription for background / lock-screen notifications."""
+    if not payload.endpoint.startswith("https://"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Push subscription endpoint must use HTTPS.",
+        )
+    subs: dict[str, list[dict[str, Any]]] = getattr(request.app.state, "push_subscriptions", None)
+    if subs is None:
+        subs = {}
+        request.app.state.push_subscriptions = subs
+    user_subs = subs.setdefault(principal.user_id, [])
+    if not any(item.get("endpoint") == payload.endpoint for item in user_subs):
+        user_subs.append({"endpoint": payload.endpoint, "keys": payload.keys})
+    return {"subscribed": True, "subscribed_devices": len(user_subs)}
+
+
+@router.delete("/push-subscribe")
+async def unregister_push_subscription(
+    request: Request,
+    principal: Principal = Depends(get_current_principal),
+) -> dict[str, Any]:
+    """Clear stored Web Push subscriptions for the caller."""
+    subs: dict[str, list[dict[str, Any]]] = getattr(request.app.state, "push_subscriptions", {})
+    subs.pop(principal.user_id, None)
+    return {"subscribed": False, "subscribed_devices": 0}
 
 
 @router.post(

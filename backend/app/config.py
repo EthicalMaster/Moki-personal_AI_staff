@@ -48,6 +48,9 @@ class Settings(BaseSettings):
     rate_limit_requests_per_minute: int = Field(default=120, ge=5, le=5000)
     rate_limit_ai_requests_per_minute: int = Field(default=30, ge=2, le=1000)
     max_request_body_bytes: int = Field(default=65536, ge=1024, le=1048576)
+    vapid_public_key: str | None = None
+    vapid_private_key: SecretStr | None = None
+    vapid_subject: str = "mailto:notifications@moki.app"
 
     @model_validator(mode="after")
     def validate_safety_guards(self) -> "Settings":

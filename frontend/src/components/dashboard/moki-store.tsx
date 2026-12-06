@@ -19,6 +19,7 @@ import {
   cancelRun,
   claimDailyTarget,
   completeFocusSession,
+  connectOrgEmail,
   createRun,
   createSunnyWeeklyPlan,
   createWorkspaceMemory,
@@ -28,6 +29,7 @@ import {
   deleteWorkspaceMemory,
   deleteWorkspaceRoutine,
   deleteWorkspaceTask,
+  disconnectOrgEmail,
   equipCosmetics,
   executeAgent,
   fetchNotifications,
@@ -42,6 +44,7 @@ import {
   onboardingRestart,
   onboardingResume,
   onboardingSkip,
+  proposeOrgEmailSchedule,
   replyToRun,
   spinCoinWheel,
   startFocusSession,
@@ -129,6 +132,13 @@ type MokiState = {
   removeMemory: (id: string) => void
   generateWeeklyPlan: (startDate?: string) => Promise<void>
   resolveWeeklyPlan: (proposalId: string, decision: ApprovalDecision) => Promise<void>
+  connectOrgMail: (email: string) => Promise<boolean>
+  disconnectOrgMail: () => Promise<void>
+  proposeFromOrgEmail: (payload: {
+    messages?: Array<{ sender: string; subject: string; body: string }>
+    ics_or_notice_text?: string
+    start_date?: string
+  }) => Promise<SunnyWeeklyPlanResponse | null>
   notifications: NotificationItem[]
   unreadCount: number
   notificationsLoading: boolean
@@ -1254,6 +1264,54 @@ export function MokiProvider({ children }: { children: React.ReactNode }) {
     [refreshWorkspace, refreshNotifications],
   )
 
+  const connectOrgMail = useCallback(
+    async (email: string): Promise<boolean> => {
+      setWorkspaceError(null)
+      try {
+        const res = await connectOrgEmail(email)
+        setProfile(res.profile)
+        return true
+      } catch (err) {
+        setWorkspaceError(formatWorkflowError(err))
+        return false
+      }
+    },
+    [],
+  )
+
+  const disconnectOrgMail = useCallback(async () => {
+    setWorkspaceError(null)
+    try {
+      const res = await disconnectOrgEmail()
+      setProfile(res.profile)
+    } catch (err) {
+      setWorkspaceError(formatWorkflowError(err))
+    }
+  }, [])
+
+  const proposeFromOrgEmail = useCallback(
+    async (payload: {
+      messages?: Array<{ sender: string; subject: string; body: string }>
+      ics_or_notice_text?: string
+      start_date?: string
+    }): Promise<SunnyWeeklyPlanResponse | null> => {
+      setWeeklyPlanLoading(true)
+      setWorkspaceError(null)
+      try {
+        const res = await proposeOrgEmailSchedule(payload)
+        setWeeklyPlan(res)
+        await Promise.all([refreshWorkspace(), refreshNotifications()])
+        return res
+      } catch (err) {
+        setWorkspaceError(formatWorkflowError(err))
+        return null
+      } finally {
+        setWeeklyPlanLoading(false)
+      }
+    },
+    [refreshWorkspace, refreshNotifications],
+  )
+
   const cancelActiveRun = useCallback(
     async (runId: string) => {
       try {
@@ -1753,6 +1811,9 @@ export function MokiProvider({ children }: { children: React.ReactNode }) {
       removeMemory,
       generateWeeklyPlan,
       resolveWeeklyPlan,
+      connectOrgMail,
+      disconnectOrgMail,
+      proposeFromOrgEmail,
       notifications,
       unreadCount,
       notificationsLoading,
@@ -1832,6 +1893,9 @@ export function MokiProvider({ children }: { children: React.ReactNode }) {
       removeMemory,
       generateWeeklyPlan,
       resolveWeeklyPlan,
+      connectOrgMail,
+      disconnectOrgMail,
+      proposeFromOrgEmail,
       notifications,
       unreadCount,
       notificationsLoading,

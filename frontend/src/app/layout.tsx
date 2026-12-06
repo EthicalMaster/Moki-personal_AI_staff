@@ -26,6 +26,7 @@ export const metadata: Metadata = {
   description:
     'Moki coordinates your specialist AI crew—Scout, Sunny, Pip, and Echo—to research, schedule, organize, and draft with clear human approvals.',
   applicationName: 'Moki',
+  manifest: '/manifest.webmanifest',
   openGraph: {
     title: 'Moki – Your Personal AI Staff',
     description:

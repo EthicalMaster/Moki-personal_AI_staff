@@ -3,7 +3,8 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
+import inspect
 import json
 import logging
 import os
@@ -70,7 +71,13 @@ class GeminiTaskRequestExtractor:
             timeout_seconds=30.0,
         )
 
-    def extract(self, message: str) -> dict[str, Any]:
+    def extract(
+        self,
+        message: str,
+        *,
+        existing_tasks: list[dict[str, Any]] | None = None,
+        recent_conversation: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
         if not self._ai_provider.is_configured():
             raise RuntimeError(
                 "No AI provider is configured for task extraction. Set GROQ_API_KEY or GOOGLE_API_KEY."
@@ -79,31 +86,40 @@ class GeminiTaskRequestExtractor:
         current_datetime = datetime.now().astimezone().isoformat(timespec="seconds")
 
         system_prompt = (
-            "Extract exactly one task scheduling request from the conversation. "
-            "Return JSON only (no markdown fences) with these exact fields: title, start, end, "
-            "duration_minutes, deadline, task_type, missing_fields, question. "
+            "Extract exactly one task scheduling or modification request from the conversation. "
+            "Return JSON only (no markdown fences) with these exact fields: action, target_task_id, "
+            "target_title, title, start, end, duration_minutes, deadline, task_type, missing_fields, question. "
+            "Allowed action values: 'add' (create a new task), 'reschedule' (move/shift/update date, time, "
+            "duration, or deadline of an existing task), 'complete' (mark an existing task done), "
+            "'delete' (cancel/remove an existing task). "
             "Use ISO-8601 datetime strings with timezone offsets for start, end, and deadline. "
             f"Current datetime: {current_datetime}. "
             "User timezone: Asia/Kolkata (IST, UTC+05:30). "
-            "Resolve relative dates using the current datetime. "
-            "There are two task types: fixed and flexible. "
-            "A fixed task has a user-specified start time and duration or end time. "
-            "A flexible task has a duration and deadline but no specific start time. "
-            "For fixed tasks, calculate end if start and duration are provided. "
-            "For flexible tasks, leave start and end null. "
-            "Required fields for fixed tasks are title, start, and end. "
-            "Required fields for flexible tasks are title, duration_minutes, and deadline. "
-            "If required information is missing or ambiguous, return known details, "
-            "list missing fields, and ask one short, specific question. "
-            "Never invent dates, times, durations, or task details. "
-            "Use task_type='fixed' or task_type='flexible'. "
-            "When all required details are available, missing_fields must be an empty list "
-            "and question must be null."
+            "Resolve relative dates using the current datetime AND existing_tasks / recent_conversation. "
+            "CRITICAL FOR RESCHEDULE: If the user says to shift/move a task to another day 'at the same time' "
+            "or without changing clock time/duration, inspect target task's existing start/end in existing_tasks, "
+            "keep its exact clock time and duration, and shift ONLY the date (set target_task_id and target_title). "
+            "For 'add': fixed tasks require title, start, end; flexible tasks require title, duration_minutes, deadline. "
+            "For 'reschedule': require target_task_id or target_title plus the new start/end (for fixed) or deadline/duration_minutes (for flexible). "
+            "For 'complete' or 'delete': require target_task_id or target_title and leave start/end/deadline null with missing_fields=[]. "
+            "Never invent dates, times, or task names that aren't in the prompt, existing_tasks, or recent_conversation. "
+            "When all required details are available, missing_fields must be an empty list and question must be null."
         )
+
+        prompt_parts = []
+        if existing_tasks:
+            prompt_parts.append(
+                "Existing pending tasks:\n" + json.dumps(existing_tasks[:15], ensure_ascii=False)
+            )
+        if recent_conversation:
+            prompt_parts.append(
+                "Recent conversation turns:\n" + json.dumps(recent_conversation[-5:], ensure_ascii=False)
+            )
+        prompt_parts.append("Current request:\n" + message)
 
         result = self._ai_provider.generate_text_sync(
             system_prompt=system_prompt,
-            user_prompt="Conversation:\n" + message,
+            user_prompt="\n\n".join(prompt_parts),
             temperature=0.1,
         )
         data = _extract_json_object(result.text)
@@ -112,7 +128,13 @@ class GeminiTaskRequestExtractor:
             if data.get(key) is not None:
                 datetime.fromisoformat(str(data[key]).replace("Z", "+00:00"))
 
+        raw_action = str(data.get("action") or "add").strip().lower()
+        action = raw_action if raw_action in ("add", "reschedule", "complete", "delete") else "add"
+
         return {
+            "action": action,
+            "target_task_id": data.get("target_task_id"),
+            "target_title": data.get("target_title") or data.get("title"),
             "title": data.get("title"),
             "start": data.get("start"),
             "end": data.get("end"),
@@ -267,18 +289,296 @@ class MokiRunRunner:
 
         return task_type, missing_fields
 
+    @staticmethod
+    def _match_existing_task(
+        existing: list[dict[str, Any]],
+        *,
+        target_task_id: str | None,
+        target_title: str | None,
+    ) -> dict[str, Any] | None:
+        pending = [t for t in existing if t.get("status") != "completed"]
+        pool = pending or existing
+        if target_task_id:
+            by_id = next((t for t in pool if t.get("id") == target_task_id), None)
+            if by_id is not None:
+                return by_id
+        if target_title:
+            needle = target_title.strip().lower()
+            exact = [t for t in pool if str(t.get("title", "")).strip().lower() == needle]
+            if exact:
+                return exact[-1]
+            partial = [
+                t for t in pool
+                if needle in str(t.get("title", "")).strip().lower()
+                or str(t.get("title", "")).strip().lower() in needle
+            ]
+            if partial:
+                return partial[-1]
+        return None
+
+    async def _call_extractor(
+        self,
+        message: str,
+        *,
+        existing_tasks: list[dict[str, Any]],
+        recent_conversation: list[dict[str, Any]],
+    ) -> dict[str, Any]:
+        sig = inspect.signature(self._extractor.extract)
+        kwargs: dict[str, Any] = {}
+        if "existing_tasks" in sig.parameters:
+            kwargs["existing_tasks"] = existing_tasks
+        if "recent_conversation" in sig.parameters:
+            kwargs["recent_conversation"] = recent_conversation
+        return await asyncio.wait_for(
+            asyncio.to_thread(self._extractor.extract, message, **kwargs),
+            timeout=self._timeout,
+        )
+
     async def _execute_pip_for_orchestration(
         self,
         run_id: str,
         owner_id: str,
         instruction: str,
-        _context: dict[str, Any],
+        context: dict[str, Any],
     ) -> SpecialistResult:
-        """Execute Pip's scheduling engine inside an orchestrated Moki run."""
-        request = await asyncio.wait_for(
-            asyncio.to_thread(self._extractor.extract, instruction),
-            timeout=self._timeout,
+        """Execute Pip's scheduling/modification engine inside an orchestrated Moki run."""
+        existing = await self._tasks.list_for_user(owner_id)
+        pending_ctx = [
+            {
+                "id": t.get("id"),
+                "title": t.get("title"),
+                "start": t.get("start"),
+                "end": t.get("end"),
+                "duration_minutes": t.get("duration_minutes"),
+                "deadline": t.get("deadline"),
+                "task_type": t.get("task_type"),
+                "priority": t.get("priority"),
+            }
+            for t in existing
+            if t.get("status") != "completed"
+        ][:15]
+        recent_conv = context.get("recent_conversation") if isinstance(context, dict) else []
+        request = await self._call_extractor(
+            instruction,
+            existing_tasks=pending_ctx,
+            recent_conversation=recent_conv if isinstance(recent_conv, list) else [],
         )
+
+        action = str(request.get("action") or "add").strip().lower()
+
+        if action in ("complete", "delete"):
+            target = self._match_existing_task(
+                existing,
+                target_task_id=request.get("target_task_id"),
+                target_title=request.get("target_title") or request.get("title"),
+            )
+            if target is None:
+                titles = ", ".join(f"\"{t.get('title')}\"" for t in pending_ctx[:5])
+                question = (
+                    f"Which task did you mean? Pending tasks: {titles}."
+                    if titles
+                    else "Which task did you want to update? I didn't find a matching pending task."
+                )
+                return SpecialistResult(
+                    agent="pip",
+                    summary="Need task clarification",
+                    content=question,
+                    needs_clarification=True,
+                    scheduling={"question": question, "task": request, "missing_fields": ["target_title"]},
+                )
+
+            target_id = str(target["id"])
+            target_name = str(target.get("title") or target_id)
+            if action == "complete":
+                await self._tasks.update_tasks_for_user(
+                    owner_id,
+                    [{"id": target_id, "status": "completed", "completed_at": datetime.now(UTC).isoformat()}],
+                )
+                if hasattr(self._tasks, "add_activity_for_user"):
+                    await self._tasks.add_activity_for_user(
+                        owner_id,
+                        agent="task",
+                        text=f"Completed task '{target_name}'",
+                    )
+                return SpecialistResult(
+                    agent="pip",
+                    summary=f"Marked '{target_name}' as completed",
+                    content=f"Marked **\"{target_name}\"** as completed.",
+                    scheduling={"task": {**target, "status": "completed"}, "applied": True},
+                )
+
+            if hasattr(self._tasks, "delete_for_user"):
+                await self._tasks.delete_for_user(owner_id, target_id)
+                if hasattr(self._tasks, "add_activity_for_user"):
+                    await self._tasks.add_activity_for_user(
+                        owner_id,
+                        agent="task",
+                        text=f"Cancelled task '{target_name}'",
+                    )
+                return SpecialistResult(
+                    agent="pip",
+                    summary=f"Removed '{target_name}'",
+                    content=f"Removed **\"{target_name}\"** from your task list.",
+                    scheduling={"deleted_task_id": target_id, "applied": True},
+                )
+
+        if action == "reschedule":
+            target = self._match_existing_task(
+                existing,
+                target_task_id=request.get("target_task_id"),
+                target_title=request.get("target_title") or request.get("title"),
+            )
+            if target is None:
+                titles = ", ".join(f"\"{t.get('title')}\"" for t in pending_ctx[:5])
+                question = (
+                    f"Which task would you like to reschedule? Pending tasks: {titles}."
+                    if titles
+                    else "Which task would you like to reschedule? I couldn't find a matching task yet."
+                )
+                return SpecialistResult(
+                    agent="pip",
+                    summary="Need task clarification for reschedule",
+                    content=question,
+                    needs_clarification=True,
+                    scheduling={"question": question, "task": request, "missing_fields": ["target_title"]},
+                )
+
+            target_id = str(target["id"])
+            target_name = str(request.get("title") or target.get("title") or target_id)
+            new_start = request.get("start")
+            new_end = request.get("end")
+            new_deadline = request.get("deadline") or target.get("deadline")
+            orig_duration = int(target.get("duration_minutes") or 60)
+
+            # Preserve original duration if extractor shifted start without explicit end.
+            if new_start and not new_end:
+                start_dt = datetime.fromisoformat(str(new_start).replace("Z", "+00:00"))
+                if target.get("start") and target.get("end"):
+                    try:
+                        old_s = datetime.fromisoformat(str(target["start"]).replace("Z", "+00:00"))
+                        old_e = datetime.fromisoformat(str(target["end"]).replace("Z", "+00:00"))
+                        delta = old_e - old_s
+                        if delta.total_seconds() > 0:
+                            new_end = (start_dt + delta).isoformat()
+                    except ValueError:
+                        pass
+                if not new_end:
+                    new_end = (start_dt + timedelta(minutes=orig_duration)).isoformat()
+
+            if not new_start and not new_deadline:
+                question = request.get("question") or f"When should I move \"{target_name}\" to?"
+                return SpecialistResult(
+                    agent="pip",
+                    summary=f"Need new time for '{target_name}'",
+                    content=question,
+                    needs_clarification=True,
+                    scheduling={"question": question, "task": request, "missing_fields": ["start"]},
+                )
+
+            other_tasks = [t for t in existing if t.get("id") != target_id]
+            if new_start and new_end:
+                scheduler = TaskScheduler(other_tasks)
+                result = scheduler.add_task(
+                    target_name,
+                    new_start,
+                    new_end,
+                    new_deadline,
+                )
+                if result["status"] == "clash":
+                    analysis = await asyncio.wait_for(
+                        asyncio.to_thread(
+                            resolve_clash_flow,
+                            result["proposed_task"],
+                            result["clashes"],
+                            other_tasks,
+                            api_key=self._google_api_key,
+                            ai_provider=self._ai_provider,
+                        ),
+                        timeout=self._timeout,
+                    )
+                    proposal_id = f"proposal-{uuid4().hex}"
+                    proposed_payload = {
+                        **result["proposed_task"],
+                        "_action": "reschedule",
+                        "_target_task_id": target_id,
+                    }
+                    async with self._pending_lock:
+                        self._pending[(run_id, proposal_id)] = (owner_id, proposed_payload)
+                    clash_names = ", ".join(c.get("title", "another task") for c in result["clashes"])
+                    return SpecialistResult(
+                        agent="pip",
+                        summary=f"Rescheduling '{target_name}' conflicts with {clash_names}; awaiting approval.",
+                        content=(
+                            f"Moving **\"{target_name}\"** to `{new_start}` conflicts with **{clash_names}**.\n\n"
+                            f"**Impact:** {analysis['ripple_analysis']}\n\n"
+                            f"**Options:**\n{analysis['tradeoff_options']}\n\n"
+                            "Approve below to apply this reschedule anyway, or reject to keep your current time."
+                        ),
+                        requires_approval=True,
+                        proposal_id=proposal_id,
+                        scheduling={
+                            "proposal_id": proposal_id,
+                            "proposed_task": result["proposed_task"],
+                            "clashes": result["clashes"],
+                            "ripple_analysis": analysis["ripple_analysis"],
+                            "options": analysis["tradeoff_options"],
+                            "requires_approval": True,
+                            "applied": False,
+                        },
+                    )
+
+                updated_task = result["task"]
+                patch = {
+                    "id": target_id,
+                    "title": target_name,
+                    "start": updated_task["start"],
+                    "end": updated_task["end"],
+                    "duration_minutes": updated_task.get("duration_minutes") or orig_duration,
+                    "deadline": updated_task.get("deadline"),
+                    "priority": updated_task["priority"],
+                    "task_type": "fixed",
+                }
+                await self._tasks.update_tasks_for_user(owner_id, [patch])
+                if hasattr(self._tasks, "add_activity_for_user"):
+                    await self._tasks.add_activity_for_user(
+                        owner_id,
+                        agent="task",
+                        text=f"Rescheduled '{target_name}' to {patch['start']}",
+                    )
+                return SpecialistResult(
+                    agent="pip",
+                    summary=f"Rescheduled '{target_name}'",
+                    content=(
+                        f"Moved **\"{target_name}\"** to `{patch['start']}` – `{patch['end']}` "
+                        f"(priority {patch['priority']})."
+                    ),
+                    scheduling={"task": {**target, **patch}, "clashes": [], "applied": True},
+                )
+
+            # Flexible task deadline/duration update
+            scheduler = TaskScheduler()
+            new_prio = scheduler.compute_priority(new_deadline) if new_deadline else target.get("priority", "P2")
+            patch = {
+                "id": target_id,
+                "title": target_name,
+                "deadline": new_deadline,
+                "duration_minutes": request.get("duration_minutes") or orig_duration,
+                "priority": new_prio,
+            }
+            await self._tasks.update_tasks_for_user(owner_id, [patch])
+            if hasattr(self._tasks, "add_activity_for_user"):
+                await self._tasks.add_activity_for_user(
+                    owner_id,
+                    agent="task",
+                    text=f"Updated deadline for '{target_name}'",
+                )
+            return SpecialistResult(
+                agent="pip",
+                summary=f"Updated '{target_name}'",
+                content=f"Updated **\"{target_name}\"** deadline to `{new_deadline}` (priority {new_prio}).",
+                scheduling={"task": {**target, **patch}, "clashes": [], "applied": True},
+            )
+
         task_type, missing_fields = self._validate_and_prepare_pip_request(request)
 
         if missing_fields:
@@ -297,7 +597,6 @@ class MokiRunRunner:
                 },
             )
 
-        existing = await self._tasks.list_for_user(owner_id)
         if task_type == "flexible":
             scheduler = TaskScheduler()
             priority = scheduler.compute_priority(request["deadline"])
@@ -654,7 +953,10 @@ class MokiRunRunner:
             owner_id, proposed_task = pending
             if decision == "approve":
                 existing = await self._tasks.list_for_user(owner_id)
-                scheduler = TaskScheduler(existing)
+                is_reschedule = proposed_task.get("_action") == "reschedule" and proposed_task.get("_target_task_id")
+                target_id = str(proposed_task.get("_target_task_id")) if is_reschedule else None
+                check_tasks = [t for t in existing if t.get("id") != target_id] if is_reschedule else existing
+                scheduler = TaskScheduler(check_tasks)
                 result = scheduler.add_task(
                     proposed_task["title"],
                     proposed_task["start"],
@@ -662,12 +964,31 @@ class MokiRunRunner:
                     proposed_task.get("deadline"),
                     force_on_clash=True,
                 )
-                await self._tasks.add_for_user(owner_id, result["task"])
+                if is_reschedule and target_id:
+                    updated_fields = {
+                        "id": target_id,
+                        "title": proposed_task["title"],
+                        "start": result["task"]["start"],
+                        "end": result["task"]["end"],
+                        "deadline": result["task"].get("deadline"),
+                        "priority": result["task"]["priority"],
+                        "task_type": "fixed",
+                    }
+                    await self._tasks.update_tasks_for_user(owner_id, [updated_fields])
+                    saved_task = {**result["task"], "id": target_id}
+                    action_verb = "Approved reschedule for"
+                    saved_msg = "The task reschedule was applied after your approval."
+                else:
+                    saved_task = result["task"]
+                    await self._tasks.add_for_user(owner_id, saved_task)
+                    action_verb = "Approved and scheduled"
+                    saved_msg = "The proposed task was added after your approval."
+
                 if hasattr(self._tasks, "add_activity_for_user"):
                     await self._tasks.add_activity_for_user(
                         owner_id,
                         agent="task",
-                        text=f"Approved and scheduled '{result['task']['title']}'",
+                        text=f"{action_verb} '{saved_task['title']}'",
                     )
                 await self._store.append_event(
                     run_id,
@@ -675,9 +996,9 @@ class MokiRunRunner:
                     {
                         "agent": "Pip / Scheduling",
                         "proposal_id": proposal_id,
-                        "task": result["task"],
+                        "task": saved_task,
                         "decision": "approve",
-                        "message": "The proposed task was added after your approval.",
+                        "message": saved_msg,
                         "synthetic": False,
                     },
                     approval_claim_generation=approval_claim_generation,
@@ -686,10 +1007,10 @@ class MokiRunRunner:
                     await self._notify(
                         user_id=owner_id,
                         notif_type="schedule_updated",
-                        title="Scheduled task approved",
-                        message=f"Added '{result['task']['title']}' to your schedule.",
+                        title="Schedule updated",
+                        message=f"{action_verb} '{saved_task['title']}' in your schedule.",
                         related_run_id=run_id,
-                        related_task_id=result["task"].get("id"),
+                        related_task_id=saved_task.get("id"),
                         dedupe_key=f"schedule_updated:{run_id}:{proposal_id}",
                     )
             else:

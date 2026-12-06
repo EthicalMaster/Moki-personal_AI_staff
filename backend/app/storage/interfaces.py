@@ -137,6 +137,9 @@ class IntegrationPermissions(BaseModel):
     gmail_notifications_interest: bool = False
     google_calendar_interest: bool = False
     external_data_access_active: bool = False
+    work_email: str | None = None
+    work_email_kind: Literal["student", "organizational"] | None = None
+    work_email_verified_at: datetime | None = None
 
 
 class OnboardingAnswerRecord(BaseModel):

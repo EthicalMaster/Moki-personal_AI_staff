@@ -234,19 +234,20 @@ def create_app(
         notification_service=resolved_notification_service,
     )
 
-    # Initialize Sunny with the shared repository, profile store, and notification callback.
-    resolved_sunny_runner = SunnyRunner(
-        task_repository=resolved_task_repository,
-        notification_callback=resolved_notification_service.notify,
-        profile_store=resolved_profile_store,
-    )
-
     resolved_ai_provider = AIProviderService(
         groq_api_key=_read_secret(resolved_settings.groq_api_key),
         google_api_key=_read_secret(resolved_settings.google_api_key),
         groq_model=resolved_settings.groq_model,
         gemini_model=resolved_settings.gemini_model,
         timeout_seconds=resolved_settings.ai_timeout_seconds,
+    )
+
+    # Initialize Sunny with the shared repository, profile store, notification callback, and AI provider.
+    resolved_sunny_runner = SunnyRunner(
+        task_repository=resolved_task_repository,
+        notification_callback=resolved_notification_service.notify,
+        profile_store=resolved_profile_store,
+        ai_provider=resolved_ai_provider,
     )
 
     resolved_onboarding_engine = OnboardingEngine(

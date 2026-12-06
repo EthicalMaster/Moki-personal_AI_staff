@@ -495,6 +495,107 @@ export async function approveSunnyWeeklyPlan(
   return (await response.json()) as SunnyApprovalResponse
 }
 
+export async function connectOrgEmail(email: string): Promise<{
+  work_email: string
+  work_email_kind: 'student' | 'organizational'
+  personal_emails_blocked: boolean
+  profile: UserProfileRecord
+}> {
+  const baseUrl = getApiBaseUrl()
+  const authHeaders = getAuthHeaders()
+  const response = await fetch(`${baseUrl}/sunny/org-email/connect`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+      ...authHeaders,
+    },
+    body: JSON.stringify({ email }),
+  })
+  if (!response.ok) throw await parseErrorResponse(response)
+  return (await response.json()) as {
+    work_email: string
+    work_email_kind: 'student' | 'organizational'
+    personal_emails_blocked: boolean
+    profile: UserProfileRecord
+  }
+}
+
+export async function disconnectOrgEmail(): Promise<{
+  connected: boolean
+  profile: UserProfileRecord
+}> {
+  const baseUrl = getApiBaseUrl()
+  const authHeaders = getAuthHeaders()
+  const response = await fetch(`${baseUrl}/sunny/org-email/connect`, {
+    method: 'DELETE',
+    headers: { Accept: 'application/json', ...authHeaders },
+  })
+  if (!response.ok) throw await parseErrorResponse(response)
+  return (await response.json()) as {
+    connected: boolean
+    profile: UserProfileRecord
+  }
+}
+
+export async function proposeOrgEmailSchedule(payload: {
+  messages?: Array<{ sender: string; subject: string; body: string }>
+  ics_or_notice_text?: string
+  start_date?: string
+}): Promise<SunnyWeeklyPlanResponse> {
+  const baseUrl = getApiBaseUrl()
+  const authHeaders = getAuthHeaders()
+  const response = await fetch(`${baseUrl}/sunny/org-email/propose`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+      ...authHeaders,
+    },
+    body: JSON.stringify(payload),
+  })
+  if (!response.ok) throw await parseErrorResponse(response)
+  return (await response.json()) as SunnyWeeklyPlanResponse
+}
+
+export async function fetchPushConfig(): Promise<{
+  vapid_public_key: string | null
+  push_ready: boolean
+  subscribed_devices: number
+}> {
+  const baseUrl = getApiBaseUrl()
+  const authHeaders = getAuthHeaders()
+  const response = await fetch(`${baseUrl}/notifications/push-config`, {
+    method: 'GET',
+    headers: { Accept: 'application/json', ...authHeaders },
+  })
+  if (!response.ok) throw await parseErrorResponse(response)
+  return (await response.json()) as {
+    vapid_public_key: string | null
+    push_ready: boolean
+    subscribed_devices: number
+  }
+}
+
+export async function registerPushSubscription(payload: {
+  endpoint: string
+  keys: Record<string, string>
+}): Promise<{ subscribed: boolean; subscribed_devices: number }> {
+  const baseUrl = getApiBaseUrl()
+  const authHeaders = getAuthHeaders()
+  const response = await fetch(`${baseUrl}/notifications/push-subscribe`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+      ...authHeaders,
+    },
+    body: JSON.stringify(payload),
+  })
+  if (!response.ok) throw await parseErrorResponse(response)
+  return (await response.json()) as { subscribed: boolean; subscribed_devices: number }
+}
+
 export async function fetchWorkspaceState(
   options: CreateRunOptions = {},
 ): Promise<WorkspaceStateResponse> {

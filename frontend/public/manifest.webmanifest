@@ -1,0 +1,21 @@
+{
+  "name": "Moki – Personal AI Staff",
+  "short_name": "Moki",
+  "description": "Your calm personal AI workforce for tasks, institutional schedules, Focus Arena, and approvals.",
+  "start_url": "/app",
+  "display": "standalone",
+  "background_color": "#fff9f2",
+  "theme_color": "#30243d",
+  "icons": [
+    {
+      "src": "/apple-icon.png",
+      "sizes": "180x180",
+      "type": "image/png"
+    },
+    {
+      "src": "/images/moki-mascot.png",
+      "sizes": "512x512",
+      "type": "image/png"
+    }
+  ]
+}
