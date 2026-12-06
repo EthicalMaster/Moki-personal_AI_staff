@@ -19,6 +19,8 @@ import {
   type LucideIcon,
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
+import { isLocalDevAuthEnabled } from '@/lib/auth'
+import { MokiCompanion } from '@/components/moki-companion'
 import { MokiLogo, MokiMark } from '@/components/moki-logo'
 import { computeYourDaySummary } from '@/workflow/analytics'
 import { MokiProvider, useMoki, type View } from './moki-store'
@@ -252,9 +254,42 @@ function CurrentView() {
 
 function Shell() {
   const [mobileOpen, setMobileOpen] = useState(false)
-  const { openMokiStudioWithWave, progressionState } = useMoki()
+  const { openMokiStudioWithWave, progressionState, authUser, authLoading } = useMoki()
   const coins = progressionState?.progression?.moki_coins ?? 0
   const streak = progressionState?.progression?.current_streak ?? 0
+
+  if (!authLoading && !authUser && !isLocalDevAuthEnabled()) {
+    return (
+      <div className="flex min-h-dvh flex-col items-center justify-center bg-ivory px-4 py-12">
+        <div className="w-full max-w-md rounded-[2rem] border border-border bg-white p-8 text-center shadow-lift">
+          <div className="flex justify-center">
+            <MokiLogo />
+          </div>
+          <div className="mt-5 flex justify-center">
+            <MokiCompanion expression="waving" size="md" label="Moki waving welcome" />
+          </div>
+          <h1 className="mt-4 font-serif text-3xl text-plum">Sign in to open your workspace</h1>
+          <p className="mt-2 text-sm text-plum-soft">
+            Your tasks, schedules, Moki Coins, and AI crew are scoped privately to your account.
+          </p>
+          <div className="mt-6 flex flex-col gap-2.5">
+            <Link
+              href="/login"
+              className="inline-flex items-center justify-center rounded-full bg-plum px-6 py-3 text-sm font-semibold text-ivory shadow-soft transition-transform hover:-translate-y-0.5"
+            >
+              Sign in with Google or Email
+            </Link>
+            <Link
+              href="/status"
+              className="inline-flex items-center justify-center rounded-full border border-border bg-ivory px-5 py-2.5 text-sm font-medium text-plum hover:bg-muted"
+            >
+              System Status &amp; Troubleshoot
+            </Link>
+          </div>
+        </div>
+      </div>
+    )
+  }
 
   return (
     <div className="min-h-dvh overflow-x-clip bg-ivory lg:flex">

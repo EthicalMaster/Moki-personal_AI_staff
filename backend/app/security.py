@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections import deque
+import hashlib
 import re
 import time
 from typing import Protocol
@@ -11,7 +13,7 @@ from fastapi import HTTPException, Request, status
 import httpx
 from pydantic import BaseModel
 from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
-from starlette.responses import Response
+from starlette.responses import JSONResponse, Response
 
 from app.config import Settings
 
@@ -66,6 +68,24 @@ class SupabaseTokenVerifier:
         self._transport = transport
         self._cache_ttl = max(0.0, cache_ttl_seconds)
         self._cache: dict[str, tuple[Principal, float]] = {}
+        self._max_cache_entries = 2048
+        self._client: httpx.AsyncClient | None = None
+
+    def _get_client(self) -> httpx.AsyncClient:
+        if self._client is None:
+            kwargs: dict[str, object] = {
+                "timeout": 10.0,
+                "limits": httpx.Limits(max_connections=100, max_keepalive_connections=20),
+            }
+            if self._transport is not None:
+                kwargs["transport"] = self._transport
+            self._client = httpx.AsyncClient(**kwargs)  # type: ignore[arg-type]
+        return self._client
+
+    async def aclose(self) -> None:
+        if self._client is not None:
+            await self._client.aclose()
+            self._client = None
 
     def verify_request(self, request: Request) -> Principal:
         raise HTTPException(
@@ -96,19 +116,15 @@ class SupabaseTokenVerifier:
                 return cached_principal
             self._cache.pop(token, None)
 
-        kwargs: dict[str, object] = {"timeout": 10.0}
-        if self._transport is not None:
-            kwargs["transport"] = self._transport
-
         try:
-            async with httpx.AsyncClient(**kwargs) as client:  # type: ignore[arg-type]
-                resp = await client.get(
-                    self._auth_user_url,
-                    headers={
-                        "apikey": self._api_key,
-                        "Authorization": f"Bearer {token}",
-                    },
-                )
+            client = self._get_client()
+            resp = await client.get(
+                self._auth_user_url,
+                headers={
+                    "apikey": self._api_key,
+                    "Authorization": f"Bearer {token}",
+                },
+            )
         except httpx.HTTPError as exc:
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -167,6 +183,13 @@ class SupabaseTokenVerifier:
             provider=provider,
         )
         if self._cache_ttl > 0:
+            if len(self._cache) >= self._max_cache_entries:
+                expired = [k for k, (_, exp) in self._cache.items() if now >= exp]
+                for k in expired:
+                    self._cache.pop(k, None)
+                if len(self._cache) >= self._max_cache_entries:
+                    oldest_key = next(iter(self._cache))
+                    self._cache.pop(oldest_key, None)
             self._cache[token] = (principal, now + self._cache_ttl)
         return principal
 
@@ -219,6 +242,10 @@ class LocalDevTokenVerifier:
                 return await self._supabase_verifier.verify_request_async(request)
         return self.verify_request(request)
 
+    async def aclose(self) -> None:
+        if self._supabase_verifier is not None:
+            await self._supabase_verifier.aclose()
+
 
 class FailClosedTokenVerifier:
     """Fail-closed verifier used when production authentication is not yet configured."""
@@ -262,4 +289,135 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         response.headers.setdefault("X-Frame-Options", "DENY")
         response.headers.setdefault("Referrer-Policy", "no-referrer")
+        response.headers.setdefault(
+            "Permissions-Policy", "camera=(), microphone=(), geolocation=()"
+        )
+        response.headers.setdefault("Cross-Origin-Resource-Policy", "cross-origin")
         return response
+
+
+class MaxRequestBodyMiddleware:
+    """Pure ASGI middleware rejecting oversized request payloads with HTTP 413."""
+
+    def __init__(self, app, *, max_body_bytes: int = 65536) -> None:
+        self.app = app
+        self._max_bytes = max(1024, max_body_bytes)
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        headers = dict(scope.get("headers", []))
+        raw_cl = headers.get(b"content-length")
+        if raw_cl is not None:
+            try:
+                if int(raw_cl.decode("ascii")) > self._max_bytes:
+                    resp = JSONResponse(
+                        status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                        content={
+                            "error": {
+                                "code": "payload_too_large",
+                                "message": f"Request payload exceeds {self._max_bytes} bytes.",
+                            }
+                        },
+                    )
+                    await resp(scope, receive, send)
+                    return
+            except ValueError:
+                pass
+
+        seen = 0
+
+        async def guarded_receive():
+            nonlocal seen
+            message = await receive()
+            if message["type"] == "http.request":
+                seen += len(message.get("body", b""))
+                if seen > self._max_bytes:
+                    raise HTTPException(
+                        status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                        detail=f"Request payload exceeds {self._max_bytes} bytes.",
+                    )
+            return message
+
+        await self.app(scope, guarded_receive, send)
+
+
+class RateLimitMiddleware(BaseHTTPMiddleware):
+    """Per-caller sliding-window rate limiter with stricter bucket for AI/expensive mutations."""
+
+    _AI_ROUTES = (
+        ("POST", "/runs"),
+        ("POST", "/agents/execute"),
+        ("POST", "/sunny/weekly-plan"),
+        ("POST", "/referrals/apply"),
+    )
+
+    def __init__(
+        self,
+        app,
+        *,
+        requests_per_minute: int = 120,
+        ai_requests_per_minute: int = 30,
+        window_seconds: float = 60.0,
+    ) -> None:
+        super().__init__(app)
+        self._general_limit = max(1, requests_per_minute)
+        self._ai_limit = max(1, ai_requests_per_minute)
+        self._window = max(1.0, window_seconds)
+        self._buckets: dict[str, deque[float]] = {}
+        self._max_buckets = 4096
+
+    @staticmethod
+    def _caller_key(request: Request) -> str:
+        auth_header = request.headers.get("authorization", "").strip()
+        if auth_header:
+            digest = hashlib.sha256(auth_header.encode("utf-8")).hexdigest()[:16]
+            return f"auth:{digest}"
+        forwarded = request.headers.get("x-forwarded-for", "").split(",")[0].strip()
+        client_host = forwarded or (request.client.host if request.client else "unknown")
+        return f"ip:{client_host}"
+
+    def _is_ai_route(self, method: str, path: str) -> bool:
+        return any(m == method and path.startswith(p) for m, p in self._AI_ROUTES)
+
+    async def dispatch(
+        self, request: Request, call_next: RequestResponseEndpoint
+    ) -> Response:
+        if request.method == "OPTIONS" or request.url.path == "/health":
+            return await call_next(request)
+
+        now = time.monotonic()
+        is_ai = self._is_ai_route(request.method, request.url.path)
+        limit = self._ai_limit if is_ai else self._general_limit
+        bucket_key = f"{'ai' if is_ai else 'gen'}:{self._caller_key(request)}"
+
+        if len(self._buckets) >= self._max_buckets and bucket_key not in self._buckets:
+            cutoff = now - self._window
+            stale = [k for k, q in self._buckets.items() if not q or q[-1] < cutoff]
+            for k in stale:
+                self._buckets.pop(k, None)
+            if len(self._buckets) >= self._max_buckets:
+                self._buckets.clear()
+
+        timestamps = self._buckets.setdefault(bucket_key, deque())
+        cutoff = now - self._window
+        while timestamps and timestamps[0] < cutoff:
+            timestamps.popleft()
+
+        if len(timestamps) >= limit:
+            retry_after = max(1, int(self._window - (now - timestamps[0])) + 1)
+            return JSONResponse(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                headers={"Retry-After": str(retry_after)},
+                content={
+                    "error": {
+                        "code": "rate_limited",
+                        "message": "Too many requests. Please slow down and try again shortly.",
+                    }
+                },
+            )
+
+        timestamps.append(now)
+        return await call_next(request)

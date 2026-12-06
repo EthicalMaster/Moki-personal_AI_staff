@@ -19,6 +19,7 @@ def test_settings() -> Settings:
         max_event_buffer_size=32,
         max_message_length=200,
         synthetic_step_delay_seconds=0.0,
+        rate_limit_enabled=False,
     )
 
 

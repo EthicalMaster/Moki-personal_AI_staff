@@ -145,6 +145,162 @@ async function parseErrorResponse(response: Response): Promise<WorkflowApiError>
   })
 }
 
+let activeWarmUpPromise: Promise<boolean> | null = null
+
+export async function warmUpBackend(): Promise<boolean> {
+  if (typeof window === 'undefined') return false
+  let baseUrl = ''
+  try {
+    baseUrl = getApiBaseUrl()
+  } catch {
+    return false
+  }
+  if (activeWarmUpPromise) return activeWarmUpPromise
+
+  activeWarmUpPromise = (async () => {
+    const controller = new AbortController()
+    const timeoutId = window.setTimeout(() => controller.abort(), 45000)
+    try {
+      const resp = await fetch(`${baseUrl}/health`, {
+        method: 'GET',
+        cache: 'no-store',
+        signal: controller.signal,
+      })
+      return resp.ok
+    } catch {
+      return false
+    } finally {
+      window.clearTimeout(timeoutId)
+      window.setTimeout(() => {
+        activeWarmUpPromise = null
+      }, 15000)
+    }
+  })()
+
+  return activeWarmUpPromise
+}
+
+export type BackendHealthResult = {
+  ok: boolean
+  apiBaseUrl: string
+  status?: string
+  env?: string
+  storage?: string
+  latencyMs: number
+  error?: string
+}
+
+export async function checkBackendHealth(): Promise<BackendHealthResult> {
+  const started = typeof performance !== 'undefined' ? performance.now() : Date.now()
+  let baseUrl = ''
+  try {
+    baseUrl = getApiBaseUrl()
+  } catch (err) {
+    return {
+      ok: false,
+      apiBaseUrl: '',
+      latencyMs: 0,
+      error: err instanceof Error ? err.message : 'Backend URL not configured.',
+    }
+  }
+
+  try {
+    const resp = await fetch(`${baseUrl}/health`, {
+      method: 'GET',
+      cache: 'no-store',
+    })
+    const latencyMs = Math.round(
+      (typeof performance !== 'undefined' ? performance.now() : Date.now()) - started,
+    )
+    if (!resp.ok) {
+      return {
+        ok: false,
+        apiBaseUrl: baseUrl,
+        latencyMs,
+        error: `Health endpoint returned HTTP ${resp.status}`,
+      }
+    }
+    const data = (await resp.json()) as { status?: string; env?: string; storage?: string }
+    return {
+      ok: data.status === 'ok',
+      apiBaseUrl: baseUrl,
+      status: data.status,
+      env: data.env,
+      storage: data.storage,
+      latencyMs,
+    }
+  } catch (err) {
+    const latencyMs = Math.round(
+      (typeof performance !== 'undefined' ? performance.now() : Date.now()) - started,
+    )
+    return {
+      ok: false,
+      apiBaseUrl: baseUrl,
+      latencyMs,
+      error: err instanceof Error ? err.message : 'Network connection failed.',
+    }
+  }
+}
+
+export async function fetchAuthMe(): Promise<{
+  user_id: string
+  email?: string | null
+  display_name?: string | null
+  provider?: string | null
+  app_env: string
+  storage_backend: string
+}> {
+  const baseUrl = getApiBaseUrl()
+  const authHeaders = getAuthHeaders()
+  const response = await fetchWithColdStartRetry(`${baseUrl}/auth/me`, {
+    method: 'GET',
+    headers: { Accept: 'application/json', ...authHeaders },
+  })
+  if (!response.ok) throw await parseErrorResponse(response)
+  return (await response.json()) as {
+    user_id: string
+    email?: string | null
+    display_name?: string | null
+    provider?: string | null
+    app_env: string
+    storage_backend: string
+  }
+}
+
+async function fetchWithColdStartRetry(
+  url: string,
+  init: RequestInit,
+  maxRetries = 2,
+): Promise<Response> {
+  const delays = [1500, 3500]
+  let lastError: unknown = null
+
+  for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+    try {
+      const response = await fetch(url, init)
+      if (![502, 503, 504].includes(response.status) || attempt === maxRetries) {
+        return response
+      }
+    } catch (err) {
+      lastError = err
+      if (init.signal?.aborted || attempt === maxRetries) {
+        throw err
+      }
+    }
+    void warmUpBackend()
+    const waitMs = delays[attempt] ?? 3500
+    await new Promise<void>((resolve) => {
+      if (typeof window !== 'undefined') {
+        window.setTimeout(resolve, waitMs)
+      } else {
+        resolve()
+      }
+    })
+  }
+
+  throw lastError instanceof Error ? lastError : new Error('Backend request failed.')
+}
+
 export async function createRun(
   message: string,
   options: CreateRunOptions = {},
@@ -345,7 +501,7 @@ export async function fetchWorkspaceState(
   const baseUrl = getApiBaseUrl()
   const authHeaders = getAuthHeaders()
 
-  const response = await fetch(`${baseUrl}/workspace/state`, {
+  const response = await fetchWithColdStartRetry(`${baseUrl}/workspace/state`, {
     method: 'GET',
     headers: {
       Accept: 'application/json',
@@ -532,7 +688,7 @@ export async function fetchNotifications(
   if (options.limit) params.set('limit', String(options.limit))
   const qs = params.toString()
 
-  const response = await fetch(`${baseUrl}/notifications${qs ? `?${qs}` : ''}`, {
+  const response = await fetchWithColdStartRetry(`${baseUrl}/notifications${qs ? `?${qs}` : ''}`, {
     method: 'GET',
     headers: {
       Accept: 'application/json',
@@ -639,7 +795,7 @@ export async function deleteNotification(notificationId: string): Promise<void> 
 export async function fetchProfile(): Promise<UserProfileRecord> {
   const baseUrl = getApiBaseUrl()
   const authHeaders = getAuthHeaders()
-  const response = await fetch(`${baseUrl}/profile`, {
+  const response = await fetchWithColdStartRetry(`${baseUrl}/profile`, {
     method: 'GET',
     headers: { Accept: 'application/json', ...authHeaders },
   })
@@ -668,7 +824,7 @@ export async function updateProfile(payload: UpdateProfileRequest): Promise<User
 export async function fetchOnboardingState(): Promise<OnboardingStepResponse> {
   const baseUrl = getApiBaseUrl()
   const authHeaders = getAuthHeaders()
-  const response = await fetch(`${baseUrl}/onboarding/state`, {
+  const response = await fetchWithColdStartRetry(`${baseUrl}/onboarding/state`, {
     method: 'GET',
     headers: { Accept: 'application/json', ...authHeaders },
   })
@@ -754,7 +910,7 @@ export async function fetchRecentRuns(
   if (options.includeEvents) params.set('include_events', 'true')
   const qs = params.toString()
 
-  const response = await fetch(`${baseUrl}/runs${qs ? `?${qs}` : ''}`, {
+  const response = await fetchWithColdStartRetry(`${baseUrl}/runs${qs ? `?${qs}` : ''}`, {
     method: 'GET',
     headers: { Accept: 'application/json', ...authHeaders },
     signal: options.signal,
@@ -781,7 +937,7 @@ export async function fetchRunDetail(
 export async function fetchProgressionState(): Promise<ProgressionStateResponse> {
   const baseUrl = getApiBaseUrl()
   const authHeaders = getAuthHeaders()
-  const response = await fetch(`${baseUrl}/progression/state`, {
+  const response = await fetchWithColdStartRetry(`${baseUrl}/progression/state`, {
     method: 'GET',
     headers: { Accept: 'application/json', ...authHeaders },
   })

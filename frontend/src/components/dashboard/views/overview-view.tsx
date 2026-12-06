@@ -1,7 +1,8 @@
 'use client'
 
+import Link from 'next/link'
 import { useMemo, useState } from 'react'
-import { ArrowRight, CalendarDays, CheckCircle2, Hourglass, PartyPopper, Plus, Sparkles, TriangleAlert } from 'lucide-react'
+import { ArrowRight, CalendarDays, CheckCircle2, Hourglass, PartyPopper, Plus, RotateCcw, Sparkles, TriangleAlert } from 'lucide-react'
 import { MokiCompanion } from '@/components/moki-companion'
 import { agents, type ScheduleEvent } from '@/lib/moki-data'
 import { useMoki } from '../moki-store'
@@ -25,7 +26,7 @@ function formatClock(iso: string): string {
 }
 
 export function OverviewView() {
-  const { authUser, profile, tasks, routines, activities, thinking, workspaceError, setView, sendMessage, mokiCosmetics } = useMoki()
+  const { authUser, profile, tasks, routines, activities, thinking, workspaceError, refreshWorkspace, refreshProgression, setView, sendMessage, mokiCosmetics } = useMoki()
   const [adding, setAdding] = useState(false)
   const [now] = useState(() => new Date())
 
@@ -80,8 +81,27 @@ export function OverviewView() {
   return (
     <div className="flex flex-col gap-6">
       {workspaceError && (
-        <div role="alert" className="rounded-2xl border border-destructive/30 bg-peach/40 px-4 py-3 text-sm text-plum">
-          Unable to sync workspace with backend: {workspaceError}
+        <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-destructive/30 bg-peach/40 px-4 py-3 text-sm text-plum">
+          <span>Unable to sync workspace with backend: {workspaceError}</span>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                void refreshWorkspace()
+                void refreshProgression()
+              }}
+              className="inline-flex items-center gap-1.5 rounded-full bg-plum px-3.5 py-1.5 font-rounded text-xs font-semibold text-ivory hover:opacity-90"
+            >
+              <RotateCcw className="size-3.5" aria-hidden="true" />
+              Wake &amp; Retry
+            </button>
+            <Link
+              href="/status"
+              className="rounded-full border border-plum/20 bg-white px-3.5 py-1.5 font-rounded text-xs font-medium text-plum hover:bg-ivory"
+            >
+              System Status
+            </Link>
+          </div>
         </div>
       )}
 

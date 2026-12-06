@@ -31,6 +31,8 @@ from app.services.ai_provider import AIProviderService
 from app.services.notifications import NotificationService
 from app.services.progression import ProgressionService
 from app.security import (
+    MaxRequestBodyMiddleware,
+    RateLimitMiddleware,
     SecurityHeadersMiddleware,
     TokenVerifier,
     build_token_verifier,
@@ -310,14 +312,19 @@ def create_app(
                 resolved_profile_store,
                 resolved_task_repository,
                 resolved_progression_store,
+                resolved_verifier,
             ):
                 if hasattr(candidate, "aclose"):
                     await candidate.aclose()
 
+    is_prod = resolved_settings.app_env == "production"
     app = FastAPI(
         title="MOKI Backend",
         version="0.1.0",
         lifespan=lifespan,
+        docs_url=None if is_prod else "/docs",
+        redoc_url=None if is_prod else "/redoc",
+        openapi_url=None if is_prod else "/openapi.json",
     )
 
     app.state.settings = resolved_settings
@@ -337,6 +344,16 @@ def create_app(
     app.state.sage_agent = resolved_sage_agent
     app.state.verifier = resolved_verifier
 
+    app.add_middleware(
+        MaxRequestBodyMiddleware,
+        max_body_bytes=resolved_settings.max_request_body_bytes,
+    )
+    if resolved_settings.rate_limit_enabled:
+        app.add_middleware(
+            RateLimitMiddleware,
+            requests_per_minute=resolved_settings.rate_limit_requests_per_minute,
+            ai_requests_per_minute=resolved_settings.rate_limit_ai_requests_per_minute,
+        )
     app.add_middleware(SecurityHeadersMiddleware)
 
     app.add_middleware(

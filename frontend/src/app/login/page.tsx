@@ -21,6 +21,7 @@ import {
   type AuthUser,
 } from '@/lib/auth'
 import { cn } from '@/lib/utils'
+import { warmUpBackend } from '@/workflow/client'
 
 declare global {
   interface Window {
@@ -60,6 +61,7 @@ export default function LoginPage() {
   const googleClientId = getGoogleClientId()
 
   useEffect(() => {
+    void warmUpBackend()
     if (typeof window !== 'undefined') {
       const params = new URLSearchParams(window.location.search)
       const callbackError = params.get('error')

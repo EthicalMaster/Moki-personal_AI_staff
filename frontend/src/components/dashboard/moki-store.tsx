@@ -3,6 +3,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import {
   initializeAuthSession,
+  isLocalDevAuthEnabled,
   signOutAuth,
   subscribeAuth,
   type AuthUser,
@@ -50,6 +51,7 @@ import {
   unlockSageAgent,
   updateProfile,
   updateWorkspaceTask,
+  warmUpBackend,
   WorkflowApiError,
   WorkflowConfigError,
 } from '@/workflow/client'
@@ -210,6 +212,9 @@ function formatWorkflowError(err: unknown): string {
   }
   if (err instanceof WorkflowApiError) {
     return err.code && err.code !== 'http_error' ? `${err.message} (${err.code})` : err.message
+  }
+  if (err instanceof TypeError && /fetch/i.test(err.message)) {
+    return 'Backend server is waking up or unreachable (Render free tier can take ~30–50s after inactivity). Wait a moment and retry sync.'
   }
   if (err instanceof Error && err.message) {
     return err.message
@@ -813,10 +818,19 @@ export function MokiProvider({ children }: { children: React.ReactNode }) {
     })
     void initializeAuthSession().then((user) => {
       if (!active) return
+      void warmUpBackend()
       const authKey = user ? `${user.id}:${user.accessToken ? 'jwt' : 'dev'}` : 'anon'
       lastSyncedAuthKeyRef.current = authKey
       setAuthUser(user)
       setAuthLoading(false)
+      if (!user && !isLocalDevAuthEnabled()) {
+        setWorkspaceLoading(false)
+        setNotificationsLoading(false)
+        setProfileLoading(false)
+        setOnboardingLoading(false)
+        setProgressionLoading(false)
+        return
+      }
       void refreshWorkspace()
       void refreshNotifications()
       void refreshProfile()
@@ -824,13 +838,13 @@ export function MokiProvider({ children }: { children: React.ReactNode }) {
     })
 
     const onFocus = () => {
-      if (document.visibilityState === 'visible') {
+      if (document.visibilityState === 'visible' && (lastSyncedAuthKeyRef.current !== 'anon' || isLocalDevAuthEnabled())) {
         void refreshNotifications()
       }
     }
     window.addEventListener('focus', onFocus)
     const intervalId = window.setInterval(() => {
-      if (document.visibilityState === 'visible') {
+      if (document.visibilityState === 'visible' && (lastSyncedAuthKeyRef.current !== 'anon' || isLocalDevAuthEnabled())) {
         void refreshNotifications()
       }
     }, 60000)
@@ -856,6 +870,14 @@ export function MokiProvider({ children }: { children: React.ReactNode }) {
 
     setMessages([])
     pendingClarificationRef.current = null
+    if (!authUser && !isLocalDevAuthEnabled()) {
+      setWorkspaceLoading(false)
+      setNotificationsLoading(false)
+      setProfileLoading(false)
+      setOnboardingLoading(false)
+      setProgressionLoading(false)
+      return
+    }
     void refreshWorkspace()
     void refreshNotifications()
     void refreshProfile()
@@ -953,10 +975,10 @@ export function MokiProvider({ children }: { children: React.ReactNode }) {
   }, [previewTheme, progressionState?.progression?.active_theme])
 
   useEffect(() => {
-    if (!authLoading) {
+    if (!authLoading && (authUser || isLocalDevAuthEnabled())) {
       void refreshProgression()
     }
-  }, [authLoading, authUser?.id, refreshProgression])
+  }, [authLoading, authUser, refreshProgression])
 
   useEffect(() => {
     if (typeof window === 'undefined' || authLoading || !authUser) return

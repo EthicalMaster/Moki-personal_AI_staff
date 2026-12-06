@@ -44,6 +44,10 @@ class Settings(BaseSettings):
     tavily_max_results: int = Field(default=5, ge=1, le=10)
     max_specialist_retries: int = Field(default=2, ge=0, le=5)
     orchestration_step_timeout_seconds: float = Field(default=45.0, gt=0.0)
+    rate_limit_enabled: bool = True
+    rate_limit_requests_per_minute: int = Field(default=120, ge=5, le=5000)
+    rate_limit_ai_requests_per_minute: int = Field(default=30, ge=2, le=1000)
+    max_request_body_bytes: int = Field(default=65536, ge=1024, le=1048576)
 
     @model_validator(mode="after")
     def validate_safety_guards(self) -> "Settings":

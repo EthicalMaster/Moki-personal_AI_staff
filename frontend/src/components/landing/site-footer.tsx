@@ -1,7 +1,19 @@
+'use client'
+
 import Link from 'next/link'
+import { useEffect, useState } from 'react'
 import { MokiLogo } from '@/components/moki-logo'
+import { initializeAuthSession, subscribeAuth, type AuthUser } from '@/lib/auth'
 
 export function SiteFooter() {
+  const [authUser, setAuthUser] = useState<AuthUser | null>(null)
+
+  useEffect(() => {
+    const unsub = subscribeAuth(setAuthUser)
+    void initializeAuthSession().then(setAuthUser)
+    return unsub
+  }, [])
+
   return (
     <footer className="border-t border-border bg-ivory/80">
       <div className="mx-auto max-w-6xl px-5 py-12 sm:px-8">
@@ -11,7 +23,7 @@ export function SiteFooter() {
               <MokiLogo />
             </Link>
             <p className="text-sm leading-relaxed text-plum-soft">
-              Moki is your personal AI coordinator, orchestrating Scout, Sunny, Pip, and Echo with explicit
+              Moki is your personal AI coordinator, orchestrating Scout, Sunny, Pip, Echo, and Sage with explicit
               approvals and transparent workspace state.
             </p>
           </div>
@@ -30,6 +42,11 @@ export function SiteFooter() {
                     The crew
                   </Link>
                 </li>
+                <li>
+                  <Link href="/status" className="text-plum-soft transition-colors hover:text-plum">
+                    System status
+                  </Link>
+                </li>
               </ul>
             </div>
 
@@ -41,11 +58,13 @@ export function SiteFooter() {
                     Open dashboard
                   </Link>
                 </li>
-                <li>
-                  <Link href="/login" className="text-plum-soft transition-colors hover:text-plum">
-                    Sign in
-                  </Link>
-                </li>
+                {!authUser && (
+                  <li>
+                    <Link href="/login" className="text-plum-soft transition-colors hover:text-plum">
+                      Sign in
+                    </Link>
+                  </li>
+                )}
               </ul>
             </div>
           </div>

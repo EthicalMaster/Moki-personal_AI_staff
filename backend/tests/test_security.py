@@ -114,3 +114,63 @@ def test_production_fails_closed_when_auth_provider_not_configured(
         )
         assert dev_token.status_code == 503
         assert dev_token.json()["error"]["code"] == "service_unavailable"
+
+
+def test_security_headers_and_production_docs_disabled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for var in ("APP_ENV", "STORAGE_BACKEND", "ALLOW_LOCAL_DEV_AUTH", "CORS_ORIGINS"):
+        monkeypatch.delenv(var, raising=False)
+
+    prod_settings = Settings(
+        _env_file=None,
+        app_env="production",
+        storage_backend="supabase",
+    )
+    app = create_app(settings=prod_settings, store=InMemoryRunStore())
+    with TestClient(app) as prod_client:
+        health = prod_client.get("/health")
+        assert health.status_code == 200
+        assert health.headers["x-content-type-options"] == "nosniff"
+        assert health.headers["x-frame-options"] == "DENY"
+        assert health.headers["referrer-policy"] == "no-referrer"
+        assert "camera=()" in health.headers["permissions-policy"]
+        assert prod_client.get("/docs").status_code == 404
+        assert prod_client.get("/openapi.json").status_code == 404
+
+
+def test_rate_limiting_and_payload_size_cap() -> None:
+    settings = Settings(
+        _env_file=None,
+        app_env="test",
+        storage_backend="memory",
+        allow_local_dev_auth=True,
+        rate_limit_enabled=True,
+        rate_limit_requests_per_minute=5,
+        rate_limit_ai_requests_per_minute=2,
+        max_request_body_bytes=1024,
+    )
+    app = create_app(settings=settings)
+    with TestClient(app) as limited_client:
+        headers = auth_headers("rate-user")
+
+        # AI route enforces tighter limit (2/min)
+        assert limited_client.post("/runs", json={"message": "One"}, headers=headers).status_code == 201
+        assert limited_client.post("/runs", json={"message": "Two"}, headers=headers).status_code == 201
+        third_ai = limited_client.post("/runs", json={"message": "Three"}, headers=headers)
+        assert third_ai.status_code == 429
+        assert third_ai.json()["error"]["code"] == "rate_limited"
+        assert int(third_ai.headers["retry-after"]) >= 1
+
+        # /health stays exempt from rate limiting
+        for _ in range(8):
+            assert limited_client.get("/health").status_code == 200
+
+        # Oversized body (> 1024 bytes) returns HTTP 413
+        huge = limited_client.post(
+            "/tasks",
+            json={"title": "x" * 1500, "priority": "low"},
+            headers=headers,
+        )
+        assert huge.status_code == 413
+        assert huge.json()["error"]["code"] == "payload_too_large"

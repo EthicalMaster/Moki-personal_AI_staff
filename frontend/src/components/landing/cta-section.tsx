@@ -1,8 +1,20 @@
+'use client'
+
 import Link from 'next/link'
+import { useEffect, useState } from 'react'
 import { ArrowRight } from 'lucide-react'
+import { initializeAuthSession, subscribeAuth, type AuthUser } from '@/lib/auth'
 import { Reveal } from './reveal'
 
 export function CtaSection() {
+  const [authUser, setAuthUser] = useState<AuthUser | null>(null)
+
+  useEffect(() => {
+    const unsub = subscribeAuth(setAuthUser)
+    void initializeAuthSession().then(setAuthUser)
+    return unsub
+  }, [])
+
   return (
     <section className="mx-auto max-w-7xl px-5 pb-20 lg:px-8 lg:pb-28">
       <Reveal>
@@ -13,10 +25,10 @@ export function CtaSection() {
             Ready to make life a little easier?
           </h2>
           <Link
-            href="/app"
+            href={authUser ? '/app' : '/login'}
             className="group relative mt-10 inline-flex items-center gap-2 rounded-full bg-butter px-8 py-4 text-base font-semibold text-plum transition-all duration-300 hover:-translate-y-0.5 hover:bg-[#ffdf85]"
           >
-            Get started with Moki
+            {authUser ? 'Open your workspace' : 'Get started with Moki'}
             <ArrowRight className="size-4 transition-transform duration-300 group-hover:translate-x-1" aria-hidden="true" />
           </Link>
         </div>
