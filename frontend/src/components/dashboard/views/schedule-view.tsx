@@ -4,7 +4,10 @@ import { useMemo, useState } from 'react'
 import {
   Building2,
   CalendarDays,
+  CalendarRange,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   GraduationCap,
   MailCheck,
   Plus,
@@ -14,13 +17,14 @@ import {
   Trash2,
   XCircle,
 } from 'lucide-react'
+import type { Priority, ScheduleEvent } from '@/lib/moki-data'
 import { cn } from '@/lib/utils'
-import type { ScheduleEvent } from '@/lib/moki-data'
 import { useMoki } from '../moki-store'
 import { Card, CardTitle, EmptyState, PageHeader } from '../shared'
 import { ScheduleTimeline } from '../schedule-timeline'
 
 const WEEKDAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday']
+const WEEKDAY_SHORT = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
 
 const PERSONAL_DOMAINS = new Set([
   'gmail.com',
@@ -40,23 +44,34 @@ const PERSONAL_DOMAINS = new Set([
   'zoho.com',
 ])
 
+type CalendarMode = 'week' | 'month'
 type ScheduleFilter = 'all' | 'tasks' | 'routines' | 'proposed'
 
-function getCurrentWeekDays(anchor: Date) {
-  const dayOfWeek = anchor.getDay()
-  const diffToMonday = dayOfWeek === 0 ? -6 : 1 - dayOfWeek
-  const monday = new Date(anchor)
-  monday.setHours(0, 0, 0, 0)
-  monday.setDate(anchor.getDate() + diffToMonday)
+function toIsoDate(d: Date): string {
+  const yyyy = d.getFullYear()
+  const mm = String(d.getMonth() + 1).padStart(2, '0')
+  const dd = String(d.getDate()).padStart(2, '0')
+  return `${yyyy}-${mm}-${dd}`
+}
 
-  return Array.from({ length: 7 }, (_, idx) => {
-    const d = new Date(monday)
-    d.setDate(monday.getDate() + idx)
-    const yyyy = d.getFullYear()
-    const mm = String(d.getMonth() + 1).padStart(2, '0')
-    const dd = String(d.getDate()).padStart(2, '0')
+function addDays(d: Date, delta: number): Date {
+  const next = new Date(d)
+  next.setDate(next.getDate() + delta)
+  return next
+}
+
+function formatClock(iso: string): string {
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return ''
+  return d.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: false })
+}
+
+function getRollingDays(anchor: Date, count = 7) {
+  return Array.from({ length: count }, (_, idx) => {
+    const d = addDays(anchor, idx)
     return {
-      isoDate: `${yyyy}-${mm}-${dd}`,
+      date: d,
+      isoDate: toIsoDate(d),
       shortDay: d.toLocaleDateString('en-US', { weekday: 'short' }),
       fullDay: d.toLocaleDateString('en-US', { weekday: 'long' }),
       monthDay: d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' }),
@@ -65,10 +80,22 @@ function getCurrentWeekDays(anchor: Date) {
   })
 }
 
-function formatClock(iso: string): string {
-  const d = new Date(iso)
-  if (Number.isNaN(d.getTime())) return ''
-  return d.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: false })
+function getMonthGrid(anchor: Date) {
+  const year = anchor.getFullYear()
+  const month = anchor.getMonth()
+  const firstOfMonth = new Date(year, month, 1)
+  const monIndex = (firstOfMonth.getDay() + 6) % 7 // Mon=0..Sun=6
+  const gridStart = addDays(firstOfMonth, -monIndex)
+
+  return Array.from({ length: 42 }, (_, idx) => {
+    const d = addDays(gridStart, idx)
+    return {
+      date: d,
+      isoDate: toIsoDate(d),
+      inCurrentMonth: d.getMonth() === month,
+      dateNum: String(d.getDate()),
+    }
+  })
 }
 
 export function ScheduleView() {
@@ -79,36 +106,52 @@ export function ScheduleView() {
     weeklyPlan,
     weeklyPlanLoading,
     generateWeeklyPlan,
+    clearWeeklyPlan,
     resolveWeeklyPlan,
     connectOrgMail,
     disconnectOrgMail,
     proposeFromOrgEmail,
+    addTask,
     addRoutine,
     removeRoutine,
     workspaceError,
   } = useMoki()
 
-  const [today] = useState(() => new Date())
-  const weekDays = useMemo(() => getCurrentWeekDays(today), [today])
-  const todayIdx = Math.max(
-    0,
-    weekDays.findIndex((d) => {
-      const yyyy = today.getFullYear()
-      const mm = String(today.getMonth() + 1).padStart(2, '0')
-      const dd = String(today.getDate()).padStart(2, '0')
-      return d.isoDate === `${yyyy}-${mm}-${dd}`
-    }),
-  )
-  const [selected, setSelected] = useState(todayIdx)
+  const [today] = useState(() => {
+    const d = new Date()
+    d.setHours(0, 0, 0, 0)
+    return d
+  })
+  const todayIso = toIsoDate(today)
+
+  const [calendarMode, setCalendarMode] = useState<CalendarMode>('week')
+  const [viewAnchor, setViewAnchor] = useState<Date>(today)
+  const [selectedIso, setSelectedIso] = useState<string>(todayIso)
+  const [horizonDays, setHorizonDays] = useState<7 | 14>(7)
   const [filter, setFilter] = useState<ScheduleFilter>('all')
 
+  // Quick "+ Plan Event / Task" drawer for ANY selected date
+  const [addingPlan, setAddingPlan] = useState(false)
+  const [planKind, setPlanKind] = useState<'fixed' | 'flexible'>('fixed')
+  const [planTitle, setPlanTitle] = useState('')
+  const [planDate, setPlanDate] = useState(todayIso)
+  const [planStart, setPlanStart] = useState('10:00')
+  const [planEnd, setPlanEnd] = useState('11:00')
+  const [planDuration, setPlanDuration] = useState(60)
+  const [planPriority, setPlanPriority] = useState<Priority>('medium')
+  const [planSaving, setPlanSaving] = useState(false)
+
+  // Protected routine drawer
   const [addingRoutine, setAddingRoutine] = useState(false)
   const [routineTitle, setRoutineTitle] = useState('')
-  const [routineDay, setRoutineDay] = useState(WEEKDAYS[todayIdx] ?? 'Monday')
+  const [routineDay, setRoutineDay] = useState(
+    today.toLocaleDateString('en-US', { weekday: 'long' }),
+  )
   const [routineStart, setRoutineStart] = useState('09:00')
   const [routineEnd, setRoutineEnd] = useState('11:00')
   const [routineSaving, setRoutineSaving] = useState(false)
 
+  // Institutional email scanner
   const [orgEmailInput, setOrgEmailInput] = useState('')
   const [orgConnecting, setOrgConnecting] = useState(false)
   const [orgError, setOrgError] = useState<string | null>(null)
@@ -125,16 +168,35 @@ export function ScheduleView() {
     : ''
   const looksPersonalDomain = Boolean(typedDomain && PERSONAL_DOMAINS.has(typedDomain))
 
+  const weekDays = useMemo(() => getRollingDays(viewAnchor, 7), [viewAnchor])
+  const monthCells = useMemo(() => getMonthGrid(viewAnchor), [viewAnchor])
+  const visibleIsoList = useMemo(
+    () => (calendarMode === 'week' ? weekDays.map((d) => d.isoDate) : monthCells.map((c) => c.isoDate)),
+    [calendarMode, weekDays, monthCells],
+  )
+
+  const hasActiveProposal = Boolean(
+    weeklyPlan &&
+      !weeklyPlan.applied &&
+      !weeklyPlan.nothing_to_schedule &&
+      weeklyPlan.requires_approval &&
+      weeklyPlan.proposal_id &&
+      (weeklyPlan.plan.scheduled_tasks?.length ?? 0) > 0,
+  )
+
   const eventsByDay = useMemo(() => {
     const map = new Map<string, Array<ScheduleEvent & { kind: ScheduleFilter }>>()
-    for (const day of weekDays) {
+    const uniqueIsos = new Set([...visibleIsoList, selectedIso])
+
+    for (const iso of uniqueIsos) {
+      const parsed = new Date(`${iso}T00:00:00`)
+      const dayLower = parsed.toLocaleDateString('en-US', { weekday: 'long' }).toLowerCase()
       const dayEvents: Array<ScheduleEvent & { kind: ScheduleFilter }> = []
-      const dayLower = day.fullDay.toLowerCase()
 
       for (const r of routines) {
         if (r.days.some((d) => d.toLowerCase() === dayLower)) {
           dayEvents.push({
-            id: `routine-${r.id}-${day.isoDate}`,
+            id: `routine-${r.id}-${iso}`,
             time: r.start_time,
             end: r.end_time,
             title: r.title,
@@ -146,7 +208,7 @@ export function ScheduleView() {
       }
 
       for (const t of tasks) {
-        if (!t.done && t.start && t.end && t.start.slice(0, 10) === day.isoDate) {
+        if (!t.done && t.start && t.end && t.start.slice(0, 10) === iso) {
           dayEvents.push({
             id: `task-${t.id}`,
             time: formatClock(t.start),
@@ -159,10 +221,10 @@ export function ScheduleView() {
         }
       }
 
-      if (weeklyPlan && !weeklyPlan.applied) {
+      if (hasActiveProposal && weeklyPlan) {
         for (const p of weeklyPlan.plan.scheduled_tasks ?? []) {
           const pDate = p.date ?? p.start.slice(0, 10)
-          if (pDate === day.isoDate) {
+          if (pDate === iso) {
             dayEvents.push({
               id: `proposed-${p.id ?? p.title}-${p.start}`,
               time: formatClock(p.start),
@@ -170,7 +232,7 @@ export function ScheduleView() {
               title: `${p.title} (Proposed)`,
               place: weeklyPlan.source_email
                 ? `Sunny proposal from ${weeklyPlan.source_email} · awaiting approval`
-                : 'Sunny weekly proposal · awaiting approval',
+                : 'Sunny proposal · awaiting approval',
               tone: 'lavender',
               kind: 'proposed',
             })
@@ -179,15 +241,25 @@ export function ScheduleView() {
       }
 
       dayEvents.sort((a, b) => a.time.localeCompare(b.time))
-      map.set(day.isoDate, dayEvents)
+      map.set(iso, dayEvents)
     }
     return map
-  }, [routines, tasks, weekDays, weeklyPlan])
+  }, [visibleIsoList, selectedIso, routines, tasks, hasActiveProposal, weeklyPlan])
 
-  const selectedDay = weekDays[selected] ?? weekDays[0]
-  const rawDayEvents = eventsByDay.get(selectedDay.isoDate) ?? []
+  const selectedDateObj = useMemo(() => new Date(`${selectedIso}T00:00:00`), [selectedIso])
+  const selectedDayTitle = selectedDateObj.toLocaleDateString('en-US', {
+    weekday: 'long',
+    month: 'short',
+    day: 'numeric',
+  })
+  const rawDayEvents = eventsByDay.get(selectedIso) ?? []
   const selectedEvents =
     filter === 'all' ? rawDayEvents : rawDayEvents.filter((ev) => ev.kind === filter)
+
+  const headerPeriodLabel =
+    calendarMode === 'week'
+      ? `${weekDays[0].monthDay} – ${weekDays[6].monthDay}, ${weekDays[6].date.getFullYear()}`
+      : viewAnchor.toLocaleDateString('en-US', { month: 'long', year: 'numeric' })
 
   const scheduledHours = useMemo(() => {
     let totalMinutes = 0
@@ -201,6 +273,60 @@ export function ScheduleView() {
   }, [tasks])
 
   const flexibleCount = tasks.filter((t) => !t.done && (!t.start || !t.end)).length
+
+  function shiftCalendar(direction: -1 | 1) {
+    if (calendarMode === 'week') {
+      const next = addDays(viewAnchor, direction * 7)
+      setViewAnchor(next)
+      setSelectedIso(toIsoDate(next))
+    } else {
+      const next = new Date(viewAnchor.getFullYear(), viewAnchor.getMonth() + direction, 1)
+      setViewAnchor(next)
+      setSelectedIso(toIsoDate(next))
+    }
+  }
+
+  function jumpToToday() {
+    setViewAnchor(today)
+    setSelectedIso(todayIso)
+    setPlanDate(todayIso)
+  }
+
+  async function submitPlannedItem(e: React.FormEvent) {
+    e.preventDefault()
+    if (!planTitle.trim() || planSaving) return
+    setPlanSaving(true)
+    try {
+      const targetIso = planDate || selectedIso
+      if (planKind === 'fixed') {
+        const startIso = new Date(`${targetIso}T${planStart}:00`).toISOString()
+        const endIso = new Date(`${targetIso}T${planEnd}:00`).toISOString()
+        await addTask({
+          title: planTitle.trim(),
+          priority: planPriority,
+          due: targetIso,
+          agent: 'planner',
+          start: startIso,
+          end: endIso,
+        })
+      } else {
+        const deadlineIso = new Date(`${targetIso}T23:59:00`).toISOString()
+        await addTask({
+          title: planTitle.trim(),
+          priority: planPriority,
+          due: targetIso,
+          agent: 'planner',
+          durationMinutes: planDuration,
+          deadline: deadlineIso,
+        })
+      }
+      setSelectedIso(targetIso)
+      setPlanTitle('')
+      setAddingPlan(false)
+    } finally {
+      setPlanSaving(false)
+    }
+  }
 
   async function submitRoutine(e: React.FormEvent) {
     e.preventDefault()
@@ -249,15 +375,21 @@ export function ScheduleView() {
         ? [{ sender: senderInput.trim(), subject: 'Institutional Schedule Notice', body: trimmed }]
         : [],
       ics_or_notice_text: senderInput.trim() ? '' : trimmed,
-      start_date: weekDays[0].isoDate,
+      start_date: selectedIso,
     })
 
     if (res) {
-      const blocked = res.filtered_personal_count ?? 0
-      const proposed = res.plan.scheduled_tasks.length
-      setScanBanner(
-        `Sunny analyzed your ${res.work_email_kind ?? 'organizational'} feed (${res.source_email}), blocked ${blocked} personal item(s), and proposed ${proposed} schedule block(s) for review.`,
-      )
+      if (res.nothing_to_schedule || !res.requires_approval) {
+        setScanBanner(
+          res.polite_message ||
+            'No actionable deadlines or time slots needed scheduling from that notice.',
+        )
+      } else {
+        const blocked = res.filtered_personal_count ?? 0
+        setScanBanner(
+          `Sunny analyzed your ${res.work_email_kind ?? 'organizational'} feed (${res.source_email}), blocked ${blocked} personal item(s), and proposed ${res.plan.scheduled_tasks.length} block(s).`,
+        )
+      }
     }
   }
 
@@ -265,32 +397,37 @@ export function ScheduleView() {
     <div>
       <PageHeader
         eyebrow="My Schedule"
-        title="A week with room to breathe."
-        description="Sunny plans around your protected routines and verified student or organizational emails—never personal mail."
+        title="Plan any week or month."
+        description="Navigate across weeks or months, add fixed or flexible events on any day, and let Sunny scan your upcoming deadlines, notifications, and student/work notices."
         action={
           <div className="flex flex-wrap gap-2">
             <button
               type="button"
-              onClick={() => setAddingRoutine((v) => !v)}
-              className="inline-flex items-center gap-2 rounded-full border border-border bg-white px-4 py-2.5 text-sm font-medium text-plum hover:bg-muted"
+              onClick={() => {
+                setPlanDate(selectedIso)
+                setAddingPlan((v) => !v)
+                setAddingRoutine(false)
+              }}
+              className="inline-flex items-center gap-1.5 rounded-full bg-plum px-4 py-2.5 text-sm font-semibold text-ivory shadow-soft transition-transform hover:-translate-y-0.5"
             >
-              <Plus className="size-4" aria-hidden="true" /> Add routine
+              <Plus className="size-4" aria-hidden="true" /> Plan event / task
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setAddingRoutine((v) => !v)
+                setAddingPlan(false)
+              }}
+              className="inline-flex items-center gap-1.5 rounded-full border border-border bg-white px-4 py-2.5 text-sm font-medium text-plum hover:bg-muted"
+            >
+              <Plus className="size-4" aria-hidden="true" /> Routine
             </button>
             <button
               type="button"
               onClick={() => setScanOpen((v) => !v)}
-              className="inline-flex items-center gap-2 rounded-full border border-lavender bg-lavender/40 px-4 py-2.5 text-sm font-medium text-plum hover:bg-lavender/65"
+              className="inline-flex items-center gap-1.5 rounded-full border border-lavender bg-lavender/40 px-4 py-2.5 text-sm font-medium text-plum hover:bg-lavender/65"
             >
-              <MailCheck className="size-4" aria-hidden="true" /> Org / Student Mail
-            </button>
-            <button
-              type="button"
-              disabled={weeklyPlanLoading}
-              onClick={() => void generateWeeklyPlan(weekDays[0].isoDate)}
-              className="inline-flex items-center gap-2 rounded-full bg-plum px-5 py-2.5 text-sm font-semibold text-ivory shadow-soft transition-all hover:-translate-y-0.5 disabled:opacity-50"
-            >
-              <Sparkles className="size-4" aria-hidden="true" />
-              {weeklyPlanLoading ? 'Planning…' : 'Generate week plan'}
+              <MailCheck className="size-4" aria-hidden="true" /> Student / Org Mail
             </button>
           </div>
         }
@@ -302,11 +439,11 @@ export function ScheduleView() {
         </div>
       )}
 
-      {/* Organizational / Student Email Card (Personal Emails Blocked) */}
-      <Card className="mb-6 border-lavender bg-white">
-        <div className="flex flex-wrap items-start justify-between gap-4">
-          <div className="flex items-start gap-3">
-            <span className="flex size-11 shrink-0 items-center justify-center rounded-2xl bg-lavender text-plum">
+      {/* Compact Institutional Email Policy & Connection Strip */}
+      <Card className="mb-5 border-lavender bg-white p-4 sm:p-5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <span className="flex size-10 shrink-0 items-center justify-center rounded-2xl bg-lavender text-plum">
               {connectedOrgKind === 'student' ? (
                 <GraduationCap className="size-5" aria-hidden="true" />
               ) : (
@@ -315,35 +452,44 @@ export function ScheduleView() {
             </span>
             <div>
               <div className="flex flex-wrap items-center gap-2">
-                <h2 className="font-serif text-xl text-plum">
-                  Sunny Institutional Email &amp; Calendar Feed
-                </h2>
+                <span className="font-serif text-base font-medium text-plum">
+                  {connectedOrgEmail ? connectedOrgEmail : 'Connect Student / Organizational Mail'}
+                </span>
                 <span className="inline-flex items-center gap-1 rounded-full bg-mint/70 px-2.5 py-0.5 font-rounded text-[11px] font-semibold text-plum">
-                  <ShieldCheck className="size-3.5 text-[#2f7d57]" aria-hidden="true" />
-                  Personal emails strictly blocked
+                  <ShieldCheck className="size-3 text-[#2f7d57]" aria-hidden="true" />
+                  Personal emails blocked
                 </span>
               </div>
-              <p className="mt-1 text-xs text-plum-soft">
+              <p className="mt-0.5 text-xs text-plum-soft">
                 {connectedOrgEmail
-                  ? `Connected ${connectedOrgKind === 'student' ? 'student' : 'organizational'} email: ${connectedOrgEmail}. Consumer personal addresses (@gmail.com, @yahoo.com, @outlook.com) cannot be used here.`
-                  : 'Connect your university (.edu / .ac) or company email so Sunny can prepare schedule proposals from institutional notices without reading personal mail.'}
+                  ? `Verified ${connectedOrgKind === 'student' ? 'student' : 'organizational'} account. Personal mail (@gmail.com, @yahoo.com, @outlook.com) is excluded from all Sunny proposals.`
+                  : 'Link your .edu / .ac / company address so Sunny only uses institutional schedules and notices.'}
               </p>
             </div>
           </div>
 
           {connectedOrgEmail && (
-            <button
-              type="button"
-              onClick={() => void disconnectOrgMail()}
-              className="rounded-full border border-border bg-ivory px-3.5 py-1.5 text-xs font-medium text-plum-soft hover:text-plum"
-            >
-              Disconnect
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setScanOpen((v) => !v)}
+                className="rounded-full border border-border bg-ivory px-3.5 py-1.5 text-xs font-semibold text-plum hover:bg-lavender/35"
+              >
+                {scanOpen ? 'Hide scanner' : 'Scan notice / .ics'}
+              </button>
+              <button
+                type="button"
+                onClick={() => void disconnectOrgMail()}
+                className="rounded-full border border-border bg-white px-3 py-1.5 text-xs text-plum-soft hover:text-plum"
+              >
+                Disconnect
+              </button>
+            </div>
           )}
         </div>
 
         {!connectedOrgEmail ? (
-          <form onSubmit={handleConnectOrgEmail} className="mt-4 flex flex-col gap-2.5 sm:flex-row sm:items-center">
+          <form onSubmit={handleConnectOrgEmail} className="mt-3 flex flex-col gap-2 sm:flex-row sm:items-center">
             <input
               type="email"
               value={orgEmailInput}
@@ -360,35 +506,29 @@ export function ScheduleView() {
               disabled={!orgEmailInput.trim() || orgConnecting || looksPersonalDomain}
               className="rounded-full bg-plum px-5 py-2 text-sm font-semibold text-ivory disabled:opacity-45"
             >
-              {orgConnecting ? 'Verifying…' : 'Connect Org / Student Email'}
+              {orgConnecting ? 'Verifying…' : 'Verify & Connect'}
             </button>
           </form>
         ) : (
           scanOpen && (
-            <form onSubmit={handleProposeFromOrgSources} className="mt-4 space-y-3 rounded-3xl border border-border bg-ivory p-4">
-              <div className="grid gap-3 sm:grid-cols-2">
-                <div>
-                  <label htmlFor="org-sender" className="mb-1 block text-xs font-semibold text-plum">
-                    Sender email (optional — personal senders auto-filtered)
-                  </label>
-                  <input
-                    id="org-sender"
-                    type="text"
-                    value={senderInput}
-                    onChange={(e) => setSenderInput(e.target.value)}
-                    placeholder="e.g. registrar@university.edu or team@company.com"
-                    className="w-full rounded-2xl border border-input bg-white px-3.5 py-2 text-xs text-plum"
-                  />
-                </div>
-                <div className="flex items-end text-[11px] text-plum-soft">
-                  Tip: Paste a department/course notice OR an institutional `.ics` schedule snippet (`BEGIN:VEVENT ...`) below.
-                </div>
+            <form onSubmit={handleProposeFromOrgSources} className="mt-3 space-y-2.5 rounded-3xl border border-border bg-ivory p-4">
+              <div className="grid gap-2.5 sm:grid-cols-2">
+                <input
+                  type="text"
+                  value={senderInput}
+                  onChange={(e) => setSenderInput(e.target.value)}
+                  placeholder="Optional sender (e.g. registrar@study.iitm.ac.in)"
+                  className="rounded-2xl border border-input bg-white px-3.5 py-2 text-xs text-plum"
+                />
+                <p className="flex items-center text-[11px] text-plum-soft">
+                  Informational notices without actionable deadlines won&apos;t clutter your calendar.
+                </p>
               </div>
               <textarea
-                rows={4}
+                rows={3}
                 value={noticeText}
                 onChange={(e) => setNoticeText(e.target.value)}
-                placeholder="Paste institutional email notice (e.g. 'CS-301 Midsem Review shifted to Dec 9, 10:00-11:30 AM') or .ics calendar text..."
+                placeholder="Paste institutional notice or .ics VEVENT feed..."
                 className="w-full rounded-2xl border border-input bg-white p-3 text-xs text-plum focus:outline-none focus:ring-4 focus:ring-lavender/50"
               />
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -398,7 +538,7 @@ export function ScheduleView() {
                   className="inline-flex items-center gap-1.5 rounded-full bg-plum px-4 py-2 text-xs font-semibold text-ivory disabled:opacity-45"
                 >
                   <Sparkles className="size-3.5" aria-hidden="true" />
-                  {weeklyPlanLoading ? 'Analyzing…' : 'Generate Sunny Proposal'}
+                  {weeklyPlanLoading ? 'Analyzing…' : 'Analyze with Sunny'}
                 </button>
                 <button
                   type="button"
@@ -417,17 +557,129 @@ export function ScheduleView() {
             <ShieldAlert className="size-4 shrink-0 text-[#c2410c]" aria-hidden="true" />
             <span>
               {orgError ||
-                `Personal email domain (@${typedDomain}) cannot be used by Sunny. Use your institutional or student email.`}
+                `Personal domain (@${typedDomain}) is blocked by policy. Connect a student (.edu/.ac) or organizational email instead.`}
             </span>
           </p>
         )}
 
         {scanBanner && (
-          <p className="mt-3 rounded-2xl border border-mint bg-mint/45 px-3.5 py-2 text-xs font-medium text-plum">
+          <p className="mt-2.5 rounded-2xl border border-mint bg-mint/45 px-3.5 py-2 text-xs font-medium text-plum">
             {scanBanner}
           </p>
         )}
       </Card>
+
+      {/* Inline "+ Plan Event / Task" Form on ANY Date */}
+      {addingPlan && (
+        <form onSubmit={submitPlannedItem} className="mb-6 animate-pop-in rounded-[1.75rem] border border-lavender bg-white p-5 shadow-soft">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="font-serif text-xl text-plum">Plan on any date</h2>
+            <div className="inline-flex gap-1 rounded-full bg-ivory p-1">
+              <button
+                type="button"
+                onClick={() => setPlanKind('fixed')}
+                className={cn(
+                  'rounded-full px-3 py-1 font-rounded text-xs font-semibold',
+                  planKind === 'fixed' ? 'bg-plum text-ivory' : 'text-plum-soft',
+                )}
+              >
+                Fixed Time Slot
+              </button>
+              <button
+                type="button"
+                onClick={() => setPlanKind('flexible')}
+                className={cn(
+                  'rounded-full px-3 py-1 font-rounded text-xs font-semibold',
+                  planKind === 'flexible' ? 'bg-plum text-ivory' : 'text-plum-soft',
+                )}
+              >
+                Flexible Deadline
+              </button>
+            </div>
+          </div>
+
+          <div className="mt-3 grid gap-3 sm:grid-cols-4">
+            <input
+              value={planTitle}
+              onChange={(e) => setPlanTitle(e.target.value)}
+              placeholder="e.g. ML Lab Review or Gym session"
+              required
+              className="rounded-2xl border border-input bg-ivory px-4 py-2 text-sm text-plum sm:col-span-2"
+            />
+            <input
+              type="date"
+              value={planDate}
+              onChange={(e) => setPlanDate(e.target.value)}
+              aria-label="Target date"
+              className="rounded-full border border-input bg-ivory px-3.5 py-2 text-sm text-plum"
+            />
+            <select
+              value={planPriority}
+              onChange={(e) => setPlanPriority(e.target.value as Priority)}
+              aria-label="Priority"
+              className="rounded-full border border-input bg-ivory px-3.5 py-2 text-sm text-plum"
+            >
+              <option value="high">High priority</option>
+              <option value="medium">Medium priority</option>
+              <option value="low">Low priority</option>
+            </select>
+          </div>
+
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
+            {planKind === 'fixed' ? (
+              <div className="flex items-center gap-2">
+                <input
+                  type="time"
+                  value={planStart}
+                  onChange={(e) => setPlanStart(e.target.value)}
+                  aria-label="Start time"
+                  className="rounded-full border border-input bg-ivory px-3 py-1.5 text-sm text-plum"
+                />
+                <span className="text-plum-soft">–</span>
+                <input
+                  type="time"
+                  value={planEnd}
+                  onChange={(e) => setPlanEnd(e.target.value)}
+                  aria-label="End time"
+                  className="rounded-full border border-input bg-ivory px-3 py-1.5 text-sm text-plum"
+                />
+              </div>
+            ) : (
+              <div className="flex items-center gap-2 text-xs text-plum">
+                <span>Duration:</span>
+                <select
+                  value={planDuration}
+                  onChange={(e) => setPlanDuration(Number(e.target.value))}
+                  className="rounded-full border border-input bg-ivory px-3 py-1.5 text-xs text-plum"
+                >
+                  <option value={30}>30 min</option>
+                  <option value={60}>60 min</option>
+                  <option value={90}>90 min</option>
+                  <option value={120}>120 min</option>
+                </select>
+                <span className="text-plum-soft">Sunny can auto-fit this before {planDate}.</span>
+              </div>
+            )}
+
+            <div className="flex gap-2">
+              <button
+                type="submit"
+                disabled={!planTitle.trim() || planSaving}
+                className="rounded-full bg-plum px-4 py-2 text-sm font-semibold text-ivory disabled:opacity-40"
+              >
+                {planSaving ? 'Saving…' : 'Save to Schedule'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setAddingPlan(false)}
+                className="rounded-full border border-border px-4 py-2 text-sm font-medium text-plum"
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        </form>
+      )}
 
       {addingRoutine && (
         <form onSubmit={submitRoutine} className="mb-6 animate-pop-in rounded-[1.75rem] border border-border bg-white p-5 shadow-soft">
@@ -437,7 +689,7 @@ export function ScheduleView() {
               value={routineTitle}
               onChange={(e) => setRoutineTitle(e.target.value)}
               placeholder="e.g. Deep work block"
-              className="rounded-2xl border border-input bg-ivory px-4 py-2.5 text-sm text-plum focus:outline-none focus:ring-4 focus:ring-lavender/50 sm:col-span-2"
+              className="rounded-2xl border border-input bg-ivory px-4 py-2.5 text-sm text-plum sm:col-span-2"
             />
             <select
               value={routineDay}
@@ -455,7 +707,7 @@ export function ScheduleView() {
                 type="time"
                 value={routineStart}
                 onChange={(e) => setRoutineStart(e.target.value)}
-                aria-label="Start time"
+                aria-label="Routine start time"
                 className="w-full rounded-full border border-input bg-ivory px-3 py-2 text-sm text-plum"
               />
               <span className="text-plum-soft">–</span>
@@ -463,7 +715,7 @@ export function ScheduleView() {
                 type="time"
                 value={routineEnd}
                 onChange={(e) => setRoutineEnd(e.target.value)}
-                aria-label="End time"
+                aria-label="Routine end time"
                 className="w-full rounded-full border border-input bg-ivory px-3 py-2 text-sm text-plum"
               />
             </div>
@@ -487,51 +739,174 @@ export function ScheduleView() {
         </form>
       )}
 
-      <div role="tablist" aria-label="Choose a day" className="mb-6 grid grid-cols-7 gap-1.5 sm:gap-3">
-        {weekDays.map((d, i) => {
-          const dayItems = eventsByDay.get(d.isoDate) ?? []
-          const hasProposed = dayItems.some((ev) => ev.kind === 'proposed')
-          return (
-            <button
-              key={d.isoDate}
-              type="button"
-              role="tab"
-              aria-selected={selected === i}
-              onClick={() => setSelected(i)}
-              className={cn(
-                'flex flex-col items-center rounded-3xl border px-2 py-3 transition-all hover:-translate-y-0.5 sm:py-4',
-                selected === i ? 'border-plum bg-plum text-ivory shadow-lift' : 'border-border bg-white text-plum',
-              )}
-            >
-              <span className="font-rounded text-xs opacity-75 sm:text-sm">{d.shortDay}</span>
-              <span className="font-serif text-2xl sm:text-3xl">{d.dateNum}</span>
-              <span className="mt-1 flex h-2 gap-1" aria-label={`${dayItems.length} events`}>
-                {Array.from({ length: Math.min(dayItems.length, 4) }).map((_, dotIdx) => (
-                  <span
-                    key={dotIdx}
-                    className={cn(
-                      'size-1.5 rounded-full',
-                      hasProposed && dotIdx === 0
-                        ? 'bg-[#e0704f]'
-                        : selected === i
-                          ? 'bg-butter'
-                          : 'bg-plum/30',
-                    )}
-                  />
-                ))}
-              </span>
-            </button>
-          )
-        })}
+      {/* Flexible Calendar Header: Week / Month + Prev / Today / Next */}
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => shiftCalendar(-1)}
+            aria-label="Previous period"
+            className="inline-flex size-9 items-center justify-center rounded-full border border-border bg-white text-plum hover:bg-muted"
+          >
+            <ChevronLeft className="size-4" />
+          </button>
+          <span className="min-w-44 text-center font-serif text-lg text-plum">
+            {headerPeriodLabel}
+          </span>
+          <button
+            type="button"
+            onClick={() => shiftCalendar(1)}
+            aria-label="Next period"
+            className="inline-flex size-9 items-center justify-center rounded-full border border-border bg-white text-plum hover:bg-muted"
+          >
+            <ChevronRight className="size-4" />
+          </button>
+          <button
+            type="button"
+            onClick={jumpToToday}
+            className="rounded-full border border-border bg-white px-3.5 py-1.5 font-rounded text-xs font-semibold text-plum hover:bg-lavender/35"
+          >
+            Today
+          </button>
+        </div>
+
+        <div className="inline-flex gap-1 rounded-full border border-border bg-white p-1">
+          <button
+            type="button"
+            onClick={() => setCalendarMode('week')}
+            className={cn(
+              'inline-flex items-center gap-1.5 rounded-full px-3.5 py-1 font-rounded text-xs font-semibold transition-colors',
+              calendarMode === 'week' ? 'bg-plum text-ivory' : 'text-plum-soft hover:text-plum',
+            )}
+          >
+            <CalendarRange className="size-3.5" aria-hidden="true" /> 7-Day View
+          </button>
+          <button
+            type="button"
+            onClick={() => setCalendarMode('month')}
+            className={cn(
+              'inline-flex items-center gap-1.5 rounded-full px-3.5 py-1 font-rounded text-xs font-semibold transition-colors',
+              calendarMode === 'month' ? 'bg-plum text-ivory' : 'text-plum-soft hover:text-plum',
+            )}
+          >
+            <CalendarDays className="size-3.5" aria-hidden="true" /> Month View
+          </button>
+        </div>
       </div>
+
+      {/* Week Strip OR Full Month Grid */}
+      {calendarMode === 'week' ? (
+        <div role="tablist" aria-label="Choose a day" className="mb-6 grid grid-cols-7 gap-1.5 sm:gap-3">
+          {weekDays.map((d) => {
+            const isSelected = selectedIso === d.isoDate
+            const isToday = d.isoDate === todayIso
+            const dayItems = eventsByDay.get(d.isoDate) ?? []
+            const hasProposed = dayItems.some((ev) => ev.kind === 'proposed')
+            return (
+              <button
+                key={d.isoDate}
+                type="button"
+                role="tab"
+                aria-selected={isSelected}
+                onClick={() => {
+                  setSelectedIso(d.isoDate)
+                  setPlanDate(d.isoDate)
+                }}
+                className={cn(
+                  'flex flex-col items-center rounded-3xl border px-2 py-3 transition-all hover:-translate-y-0.5 sm:py-4',
+                  isSelected
+                    ? 'border-plum bg-plum text-ivory shadow-lift'
+                    : isToday
+                      ? 'border-lavender-deep bg-lavender/35 text-plum'
+                      : 'border-border bg-white text-plum',
+                )}
+              >
+                <span
+                  className={cn(
+                    'font-rounded text-xs sm:text-sm',
+                    isSelected ? 'text-ivory/80' : 'text-plum-soft',
+                  )}
+                >
+                  {d.shortDay}
+                </span>
+                <span className="font-serif text-2xl sm:text-3xl">{d.dateNum}</span>
+                <span className="mt-1 flex h-2 gap-1" aria-label={`${dayItems.length} events`}>
+                  {Array.from({ length: Math.min(dayItems.length, 4) }).map((_, dotIdx) => (
+                    <span
+                      key={dotIdx}
+                      className={cn(
+                        'size-1.5 rounded-full',
+                        hasProposed && dotIdx === 0
+                          ? 'bg-[#e0704f]'
+                          : isSelected
+                            ? 'bg-butter'
+                            : 'bg-plum/35',
+                      )}
+                    />
+                  ))}
+                </span>
+              </button>
+            )
+          })}
+        </div>
+      ) : (
+        <div className="mb-6 rounded-3xl border border-border bg-white p-4 shadow-soft">
+          <div className="mb-2 grid grid-cols-7 gap-1 text-center font-rounded text-xs text-plum-soft">
+            {WEEKDAY_SHORT.map((label) => (
+              <div key={label} className="py-1">
+                {label}
+              </div>
+            ))}
+          </div>
+          <div className="grid grid-cols-7 gap-1.5">
+            {monthCells.map((cell) => {
+              const isSelected = selectedIso === cell.isoDate
+              const isToday = cell.isoDate === todayIso
+              const items = eventsByDay.get(cell.isoDate) ?? []
+              return (
+                <button
+                  key={cell.isoDate}
+                  type="button"
+                  onClick={() => {
+                    setSelectedIso(cell.isoDate)
+                    setPlanDate(cell.isoDate)
+                  }}
+                  className={cn(
+                    'flex min-h-16 flex-col justify-between rounded-2xl border p-2 text-left transition-all',
+                    isSelected
+                      ? 'border-plum bg-plum text-ivory shadow-soft'
+                      : isToday
+                        ? 'border-lavender-deep bg-lavender/30 text-plum'
+                        : cell.inCurrentMonth
+                          ? 'border-border/70 bg-ivory/60 text-plum hover:bg-lavender/20'
+                          : 'border-transparent bg-transparent text-plum-soft/45 hover:bg-ivory/40',
+                  )}
+                >
+                  <span className="font-serif text-sm">{cell.dateNum}</span>
+                  {items.length > 0 && (
+                    <span
+                      className={cn(
+                        'mt-1 truncate rounded-full px-1.5 py-0.5 font-rounded text-[10px] font-semibold',
+                        isSelected ? 'bg-butter text-plum' : 'bg-lavender/70 text-plum',
+                      )}
+                    >
+                      {items.length} item{items.length === 1 ? '' : 's'}
+                    </span>
+                  )}
+                </button>
+              )
+            })}
+          </div>
+        </div>
+      )}
 
       <div className="grid gap-6 lg:grid-cols-[1.5fr_1fr]">
         <Card>
           <div className="flex flex-wrap items-center justify-between gap-2 pb-2">
-            <CardTitle>
-              {selectedDay.fullDay}, {selectedDay.monthDay}
-            </CardTitle>
-            <div className="flex flex-wrap gap-1">
+            <div>
+              <CardTitle>{selectedDayTitle}</CardTitle>
+            </div>
+            <div className="flex flex-wrap items-center gap-1">
               {(
                 [
                   { id: 'all', label: 'All' },
@@ -559,8 +934,8 @@ export function ScheduleView() {
             <EmptyState
               icon={CalendarDays}
               tone="bg-butter"
-              title="Nothing scheduled for this view"
-              body="Add flexible tasks in My Tasks, import an institutional notice, or click Generate week plan to let Sunny find open slots."
+              title="Nothing on this day yet"
+              body="Click Plan event / task above to schedule something on this date, or ask Sunny to scan upcoming deadlines."
             />
           ) : (
             <ScheduleTimeline events={selectedEvents} />
@@ -568,58 +943,126 @@ export function ScheduleView() {
         </Card>
 
         <div className="flex flex-col gap-4">
-          <Card className="bg-butter">
-            <span className="flex size-12 items-center justify-center rounded-2xl bg-white/80">
-              <ShieldCheck className="size-6 text-plum" aria-hidden="true" />
-            </span>
-            <h2 className="mt-4 font-serif text-2xl text-plum">
-              {weeklyPlan ? 'Weekly plan proposal ready' : 'Sunny weekly planner'}
-            </h2>
-            <p className="mt-2 text-sm leading-relaxed text-plum/80">
-              {weeklyPlan
-                ? `Proposed ${weeklyPlan.plan.scheduled_tasks.length} scheduled task(s) across ${weeklyPlan.plan.week_start} to ${weeklyPlan.plan.week_end}.${
-                    weeklyPlan.filtered_personal_count
-                      ? ` Blocked ${weeklyPlan.filtered_personal_count} personal email(s).`
-                      : ''
-                  } Review and approve to save.`
-                : routines.length > 0
-                  ? `${routines.length} protected routine(s) configured. Sunny keeps those blocks untouched.`
-                  : 'Add protected routines, flexible tasks, or connect your student/work email to generate proposals.'}
-            </p>
-
-            {weeklyPlan && (
-              <div className="mt-4 flex flex-wrap gap-2">
-                <button
-                  type="button"
-                  disabled={weeklyPlanLoading}
-                  onClick={() => void resolveWeeklyPlan(weeklyPlan.proposal_id, 'approve')}
-                  className="inline-flex items-center gap-1.5 rounded-full bg-mint px-4 py-2 text-xs font-semibold text-plum transition-transform hover:-translate-y-0.5 disabled:opacity-50"
-                >
-                  <CheckCircle2 className="size-3.5 text-[#2f7d57]" aria-hidden="true" />
-                  Approve &amp; apply
-                </button>
-                <button
-                  type="button"
-                  disabled={weeklyPlanLoading}
-                  onClick={() => void resolveWeeklyPlan(weeklyPlan.proposal_id, 'reject')}
-                  className="inline-flex items-center gap-1.5 rounded-full bg-white/80 px-4 py-2 text-xs font-semibold text-plum transition-transform hover:-translate-y-0.5 disabled:opacity-50"
-                >
-                  <XCircle className="size-3.5 text-[#c2410c]" aria-hidden="true" />
-                  Reject
-                </button>
+          {/* Smart Sunny Assistant Card */}
+          <Card className={cn(hasActiveProposal ? 'bg-butter' : 'bg-white border-lavender')}>
+            <div className="flex items-center justify-between gap-2">
+              <span className="flex size-11 items-center justify-center rounded-2xl bg-lavender text-plum">
+                <ShieldCheck className="size-5" aria-hidden="true" />
+              </span>
+              <div className="inline-flex gap-1 rounded-full bg-ivory p-1">
+                {([7, 14] as const).map((days) => (
+                  <button
+                    key={days}
+                    type="button"
+                    onClick={() => setHorizonDays(days)}
+                    className={cn(
+                      'rounded-full px-2.5 py-0.5 font-rounded text-[11px] font-semibold',
+                      horizonDays === days ? 'bg-plum text-ivory' : 'text-plum-soft',
+                    )}
+                  >
+                    Next {days}d
+                  </button>
+                ))}
               </div>
+            </div>
+
+            <h2 className="mt-3 font-serif text-2xl text-plum">
+              {hasActiveProposal
+                ? 'Schedule proposal ready'
+                : weeklyPlan?.nothing_to_schedule
+                  ? 'All caught up'
+                  : 'Sunny smart planner'}
+            </h2>
+
+            {hasActiveProposal && weeklyPlan ? (
+              <>
+                <p className="mt-2 text-sm leading-relaxed text-plum/85">
+                  Proposed {weeklyPlan.plan.scheduled_tasks.length} block(s) across{' '}
+                  {weeklyPlan.plan.week_start} to {weeklyPlan.plan.week_end}.
+                  {weeklyPlan.notification_deadlines_found
+                    ? ` Includes ${weeklyPlan.notification_deadlines_found} deadline(s) spotted in recent notifications.`
+                    : ''}
+                  {weeklyPlan.filtered_personal_count
+                    ? ` Blocked ${weeklyPlan.filtered_personal_count} personal item(s).`
+                    : ''}{' '}
+                  Review on the calendar and approve to save.
+                </p>
+
+                <div className="mt-4 flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    disabled={weeklyPlanLoading}
+                    onClick={() => void resolveWeeklyPlan(weeklyPlan.proposal_id!, 'approve')}
+                    className="inline-flex items-center gap-1.5 rounded-full bg-mint px-4 py-2 text-xs font-semibold text-plum transition-transform hover:-translate-y-0.5 disabled:opacity-50"
+                  >
+                    <CheckCircle2 className="size-3.5 text-[#2f7d57]" aria-hidden="true" />
+                    Approve &amp; apply
+                  </button>
+                  <button
+                    type="button"
+                    disabled={weeklyPlanLoading}
+                    onClick={() => void resolveWeeklyPlan(weeklyPlan.proposal_id!, 'reject')}
+                    className="inline-flex items-center gap-1.5 rounded-full bg-white px-4 py-2 text-xs font-semibold text-plum transition-transform hover:-translate-y-0.5 disabled:opacity-50"
+                  >
+                    <XCircle className="size-3.5 text-[#c2410c]" aria-hidden="true" />
+                    Reject
+                  </button>
+                </div>
+              </>
+            ) : weeklyPlan?.nothing_to_schedule ? (
+              <>
+                <p className="mt-2 rounded-2xl bg-ivory p-3 text-sm leading-relaxed text-plum">
+                  {weeklyPlan.polite_message}
+                </p>
+                <div className="mt-3 flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={clearWeeklyPlan}
+                    className="rounded-full border border-border bg-white px-4 py-1.5 text-xs font-medium text-plum hover:bg-muted"
+                  >
+                    Got it
+                  </button>
+                  <button
+                    type="button"
+                    disabled={weeklyPlanLoading}
+                    onClick={() =>
+                      void generateWeeklyPlan(selectedIso, { horizonDays, rolling: true })
+                    }
+                    className="rounded-full bg-plum px-4 py-1.5 text-xs font-semibold text-ivory disabled:opacity-50"
+                  >
+                    Re-check deadlines
+                  </button>
+                </div>
+              </>
+            ) : (
+              <>
+                <p className="mt-2 text-sm leading-relaxed text-plum-soft">
+                  Sunny scans your flexible deadlines, protected routines, and last 7 days of notifications starting from your selected date.
+                </p>
+                <button
+                  type="button"
+                  disabled={weeklyPlanLoading}
+                  onClick={() =>
+                    void generateWeeklyPlan(selectedIso, { horizonDays, rolling: true })
+                  }
+                  className="mt-4 inline-flex items-center gap-2 rounded-full bg-plum px-5 py-2.5 text-xs font-semibold text-ivory shadow-soft transition-transform hover:-translate-y-0.5 disabled:opacity-50"
+                >
+                  <Sparkles className="size-3.5" aria-hidden="true" />
+                  {weeklyPlanLoading ? 'Reading deadlines…' : `Plan next ${horizonDays} days`}
+                </button>
+              </>
             )}
 
-            <dl className="mt-6 grid grid-cols-3 gap-2">
-              <div className="rounded-2xl bg-white/70 p-3">
+            <dl className="mt-5 grid grid-cols-3 gap-2">
+              <div className="rounded-2xl bg-ivory p-3">
                 <dt className="font-rounded text-xs text-plum-soft">Scheduled</dt>
                 <dd className="font-serif text-xl text-plum">{scheduledHours}h</dd>
               </div>
-              <div className="rounded-2xl bg-white/70 p-3">
+              <div className="rounded-2xl bg-ivory p-3">
                 <dt className="font-rounded text-xs text-plum-soft">Routines</dt>
                 <dd className="font-serif text-xl text-plum">{routines.length}</dd>
               </div>
-              <div className="rounded-2xl bg-white/70 p-3">
+              <div className="rounded-2xl bg-ivory p-3">
                 <dt className="font-rounded text-xs text-plum-soft">Flexible</dt>
                 <dd className="font-serif text-xl text-plum">{flexibleCount}</dd>
               </div>

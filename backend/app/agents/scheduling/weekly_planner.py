@@ -96,15 +96,18 @@ class WeeklyPlanner:
     def get_week_dates(
         self,
         start_date: date | None = None,
+        *,
+        horizon_days: int = 7,
+        rolling: bool = False,
     ) -> list[date]:
-        """Return the dates for a Monday-to-Sunday planning week."""
-
-        today = start_date or date.today()
-        monday = today - timedelta(days=today.weekday())
+        """Return dates for planning: rolling forward from anchor or Monday-to-Sunday."""
+        days = max(1, min(int(horizon_days), 31))
+        anchor = start_date or datetime.now(self.timezone).date()
+        base = anchor if rolling else (anchor - timedelta(days=anchor.weekday()))
 
         return [
-            monday + timedelta(days=offset)
-            for offset in range(self._days)
+            base + timedelta(days=offset)
+            for offset in range(days)
         ]
 
     # ---------------------------------------------------------
@@ -358,10 +361,17 @@ class WeeklyPlanner:
         tasks: list[dict],
         routines: list[dict],
         start_date: date | None = None,
+        *,
+        horizon_days: int = 7,
+        rolling: bool = False,
     ) -> dict:
-        """Build a weekly proposal without applying any changes."""
+        """Build a schedule proposal without applying any changes."""
 
-        week_dates = self.get_week_dates(start_date)
+        week_dates = self.get_week_dates(
+            start_date,
+            horizon_days=horizon_days,
+            rolling=rolling,
+        )
 
         working_tasks = [
             dict(task) for task in tasks

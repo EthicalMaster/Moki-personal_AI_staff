@@ -12,10 +12,11 @@ from uuid import uuid4
 from app.agents.scheduling.weekly_planner import WeeklyPlanner
 from app.services.ai_provider import AIProviderService
 from app.services.org_mail import (
+    extract_schedule_items_from_notifications,
     extract_schedule_items_from_org_sources,
     validate_organizational_email,
 )
-from app.storage.interfaces import ProfileStore, TaskRepository
+from app.storage.interfaces import NotificationStore, ProfileStore, TaskRepository
 
 
 def _to_iso(value: Any) -> str | None:
@@ -39,12 +40,14 @@ class SunnyRunner:
         notification_callback: Callable[..., Awaitable[None]] | None = None,
         profile_store: ProfileStore | None = None,
         ai_provider: AIProviderService | None = None,
+        notification_store: NotificationStore | None = None,
     ) -> None:
         self._tasks = task_repository
         self._planner = planner or WeeklyPlanner()
         self._notify = notification_callback
         self._profiles = profile_store
         self._ai_provider = ai_provider
+        self._notifications_store = notification_store
         self._pending: dict[str, dict[str, Any]] = {}
         self._lock = asyncio.Lock()
 
@@ -58,11 +61,60 @@ class SunnyRunner:
         self,
         owner_id: str,
         start_date: date | None = None,
+        *,
+        horizon_days: int = 7,
+        rolling: bool = False,
+        allow_polite_empty: bool = False,
     ) -> dict[str, Any]:
-        """Generate a weekly plan without changing existing tasks."""
+        """Generate a schedule proposal from workspace deadlines + last 7 days' notifications."""
 
         tasks = await self._tasks.list_for_user(owner_id)
         routines = await self._tasks.list_routines_for_user(owner_id)
+
+        # Also inspect the most recent 7 days of notifications for actionable deadlines
+        notif_candidates: list[dict[str, Any]] = []
+        if self._notifications_store is not None:
+            recent_notifs = await self._notifications_store.list_notifications(owner_id, limit=30)
+            notif_items = await extract_schedule_items_from_notifications(
+                notifications=recent_notifs,
+                existing_tasks=tasks,
+                ai_provider=self._ai_provider,
+            )
+            for item in notif_items:
+                task_id = f"task-{uuid4().hex[:10]}"
+                start_iso = _to_iso(item.get("start"))
+                end_iso = _to_iso(item.get("end"))
+                if start_iso and end_iso:
+                    notif_candidates.append(
+                        {
+                            "id": task_id,
+                            "title": item["title"],
+                            "priority": item.get("priority", "P1"),
+                            "task_type": "fixed",
+                            "status": "pending",
+                            "start": start_iso,
+                            "end": end_iso,
+                            "duration_minutes": int(item.get("duration_minutes") or 60),
+                            "date": start_iso[:10],
+                            "deadline": _to_iso(item.get("deadline")),
+                            "source_subject": item.get("source_subject"),
+                            "is_new": True,
+                        }
+                    )
+                else:
+                    notif_candidates.append(
+                        {
+                            "id": task_id,
+                            "title": item["title"],
+                            "priority": item.get("priority", "P1"),
+                            "task_type": "flexible",
+                            "status": "pending",
+                            "duration_minutes": int(item.get("duration_minutes") or 60),
+                            "deadline": _to_iso(item.get("deadline")),
+                            "source_subject": item.get("source_subject"),
+                            "is_new": True,
+                        }
+                    )
 
         active_planner = self._planner
         schedule_style = "balanced"
@@ -79,12 +131,49 @@ class SunnyRunner:
                 except ValueError:
                     active_planner = self._planner
 
+        combined_tasks = [*tasks, *notif_candidates]
         plan = active_planner.build_week_plan(
-            tasks=tasks,
+            tasks=combined_tasks,
             routines=routines,
             start_date=start_date,
+            horizon_days=horizon_days,
+            rolling=rolling,
         )
+        new_fixed_ids = {t["id"] for t in notif_candidates if t.get("task_type") == "fixed"}
+        planned_ids = {t.get("id") for t in plan.get("scheduled_tasks", [])}
+        new_flex_ids = {t["id"] for t in notif_candidates if t.get("task_type") == "flexible"}
+        for item in plan.get("scheduled_tasks", []):
+            if item.get("id") in new_flex_ids:
+                item["is_new"] = True
+        for fixed_notif in notif_candidates:
+            if fixed_notif["id"] in new_fixed_ids and fixed_notif["id"] not in planned_ids:
+                plan.setdefault("scheduled_tasks", []).append(fixed_notif)
+
         plan["schedule_style"] = schedule_style
+        plan["notification_deadlines_found"] = len(notif_candidates)
+
+        if allow_polite_empty and len(plan.get("scheduled_tasks", [])) == 0:
+            unscheduled = plan.get("unscheduled_tasks", [])
+            if unscheduled:
+                titles = ", ".join(u.get("title", "task") for u in unscheduled[:3])
+                polite_msg = (
+                    f"I checked {plan['week_start']} to {plan['week_end']} and your recent notifications, "
+                    f"but couldn't fit {titles} without conflicting with protected routines or past deadlines."
+                )
+            else:
+                polite_msg = (
+                    f"I checked your tasks and the last 7 days of notifications across {plan['week_start']} to {plan['week_end']} — "
+                    "no unscheduled deadlines need a calendar block right now, so I kept your schedule calm and open."
+                )
+            return {
+                "proposal_id": None,
+                "plan": plan,
+                "requires_approval": False,
+                "applied": False,
+                "nothing_to_schedule": True,
+                "polite_message": polite_msg,
+                "notification_deadlines_found": len(notif_candidates),
+            }
 
         proposal_id = f"sunny-{uuid4().hex}"
 
@@ -94,6 +183,8 @@ class SunnyRunner:
             "plan": plan,
             "requires_approval": True,
             "applied": False,
+            "nothing_to_schedule": False,
+            "notification_deadlines_found": len(notif_candidates),
         }
 
         async with self._lock:
@@ -229,6 +320,28 @@ class SunnyRunner:
         plan["source_email"] = verified_email
         plan["work_email_kind"] = email_kind
         plan["filtered_personal_count"] = filtered_personal_count
+
+        if len(extracted_items) == 0 or len(plan.get("scheduled_tasks", [])) == 0:
+            if filtered_personal_count > 0 and len(extracted_items) == 0:
+                polite_msg = (
+                    f"Only personal mail was detected ({filtered_personal_count} item(s) blocked by your privacy policy), "
+                    f"so nothing from {verified_email} needed to be added to your schedule."
+                )
+            else:
+                polite_msg = (
+                    f"I checked your {email_kind} notice from {verified_email} — it looks informational with no concrete deadline or time slot worth cluttering your calendar!"
+                )
+            return {
+                "proposal_id": None,
+                "plan": plan,
+                "requires_approval": False,
+                "applied": False,
+                "nothing_to_schedule": True,
+                "polite_message": polite_msg,
+                "source_email": verified_email,
+                "work_email_kind": email_kind,
+                "filtered_personal_count": filtered_personal_count,
+            }
 
         proposal_id = f"sunny-{uuid4().hex}"
         proposal = {

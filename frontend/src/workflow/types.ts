@@ -142,7 +142,7 @@ export type SunnyScheduledTask = {
 }
 
 export type SunnyWeeklyPlanResponse = {
-  proposal_id: string
+  proposal_id: string | null
   plan: {
     week_start: string
     week_end: string
@@ -153,9 +153,13 @@ export type SunnyWeeklyPlanResponse = {
     source_email?: string | null
     work_email_kind?: 'student' | 'organizational' | null
     filtered_personal_count?: number
+    notification_deadlines_found?: number
   }
   requires_approval: boolean
   applied: boolean
+  nothing_to_schedule?: boolean
+  polite_message?: string | null
+  notification_deadlines_found?: number
   source_email?: string | null
   work_email_kind?: 'student' | 'organizational' | null
   filtered_personal_count?: number

@@ -218,6 +218,99 @@ def _extract_json_array_object(raw: str) -> dict[str, Any]:
     return data
 
 
+async def extract_schedule_items_from_notifications(
+    *,
+    notifications: list[Any],
+    existing_tasks: list[dict[str, Any]],
+    ai_provider: AIProviderService | None = None,
+) -> list[dict[str, Any]]:
+    """Scan the last 7 days of notifications for actionable deadlines not yet scheduled."""
+    now_dt = datetime.now(UTC)
+    cutoff = now_dt - timedelta(days=7)
+    existing_titles = {str(t.get("title") or "").strip().lower() for t in existing_tasks}
+
+    ignore_title_markers = (
+        "unlocked in moki studio",
+        "milestone spin reward",
+        "daily target cleared",
+        "focus session complete",
+        "invite welcome bonus",
+        "referral reward unlocked",
+        "secret agent unlocked",
+        "weekly plan applied",
+        "weekly plan ready",
+        "institutional schedule proposal ready",
+    )
+
+    candidate_notifs: list[dict[str, str]] = []
+    for item in notifications:
+        created = getattr(item, "created_at", None)
+        if isinstance(created, datetime):
+            created_utc = created if created.tzinfo else created.replace(tzinfo=UTC)
+            if created_utc < cutoff:
+                continue
+        title = str(getattr(item, "title", "") or "").strip()
+        message = str(getattr(item, "message", "") or "").strip()
+        if not title and not message:
+            continue
+        if title.lower() in ignore_title_markers:
+            continue
+        if any(kw in f"{title}\n{message}".lower() for kw in _PERSONAL_SUBJECT_KEYWORDS):
+            continue
+        if getattr(item, "related_task_id", None):
+            continue
+        candidate_notifs.append({"title": title, "message": message})
+
+    if not candidate_notifs:
+        return []
+
+    if ai_provider is not None and ai_provider.is_configured():
+        now_iso = datetime.now().astimezone().isoformat(timespec="seconds")
+        system_prompt = (
+            "You are Sunny. Inspect ONLY these recent 7-day workspace notifications and extract "
+            "ONLY genuine actionable deadlines, exams, submissions, or meetings worth putting on a calendar. "
+            f"Current datetime: {now_iso}. "
+            "Ignore pure confirmations, casual FYIs, or already-scheduled items. "
+            'Return JSON only: {"items":[{"title":"...","start":"ISO-8601 or null","end":"ISO-8601 or null","deadline":"ISO-8601 or null","duration_minutes":60,"priority":"P0|P1|P2","source_subject":"Recent Notification"}]}'
+        )
+        try:
+            res = await ai_provider.generate_text(
+                system_prompt=system_prompt,
+                user_prompt=json.dumps(
+                    {
+                        "notifications": candidate_notifs[:12],
+                        "existing_task_titles": list(existing_titles)[:15],
+                    },
+                    ensure_ascii=False,
+                ),
+                temperature=0.1,
+            )
+            parsed = _extract_json_array_object(res.text)
+            items: list[dict[str, Any]] = []
+            for raw_item in parsed.get("items") or []:
+                if not isinstance(raw_item, dict):
+                    continue
+                t_name = str(raw_item.get("title") or "").strip()
+                if not t_name or t_name.lower() in existing_titles:
+                    continue
+                items.append(
+                    {
+                        "title": t_name[:160],
+                        "start": raw_item.get("start"),
+                        "end": raw_item.get("end"),
+                        "deadline": raw_item.get("deadline"),
+                        "duration_minutes": int(raw_item.get("duration_minutes") or 60),
+                        "priority": raw_item.get("priority") if raw_item.get("priority") in ("P0", "P1", "P2") else "P1",
+                        "source_subject": "Recent Notification Deadline",
+                    }
+                )
+            return items
+        except Exception:
+            return []
+
+    return []
+
+
 async def extract_schedule_items_from_org_sources(
     *,
     messages: list[dict[str, str]],

@@ -18,6 +18,9 @@ router = APIRouter(prefix="/sunny", tags=["sunny"])
 
 class WeeklyPlanRequest(BaseModel):
     start_date: date | None = None
+    horizon_days: int = Field(default=7, ge=1, le=31)
+    rolling: bool = False
+    allow_polite_empty: bool = False
 
 
 class SunnyApprovalRequest(BaseModel):
@@ -69,6 +72,9 @@ async def create_weekly_plan(
     return await sunny.create_weekly_plan(
         owner_id=principal.user_id,
         start_date=payload.start_date,
+        horizon_days=payload.horizon_days,
+        rolling=payload.rolling,
+        allow_polite_empty=payload.allow_polite_empty,
     )
 
 

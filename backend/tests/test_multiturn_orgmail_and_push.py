@@ -284,3 +284,110 @@ def test_web_push_subscription_lifecycle(client: TestClient) -> None:
     removed = client.delete("/notifications/push-subscribe", headers=headers)
     assert removed.status_code == 200
     assert removed.json()["subscribed_devices"] == 0
+
+
+def test_sunny_polite_empty_reply_rolling_horizon_and_notification_reading(
+    client: TestClient,
+) -> None:
+    headers = auth_headers("sunny-smart")
+
+    # 1. Empty workspace with allow_polite_empty=True returns polite message without empty proposal
+    polite = client.post(
+        "/sunny/weekly-plan",
+        headers=headers,
+        json={"start_date": "2026-12-03", "horizon_days": 14, "rolling": True, "allow_polite_empty": True},
+    )
+    assert polite.status_code == 201
+    polite_body = polite.json()
+    assert polite_body["nothing_to_schedule"] is True
+    assert polite_body["requires_approval"] is False
+    assert polite_body["proposal_id"] is None
+    assert "no unscheduled deadlines" in polite_body["polite_message"].lower()
+    assert polite_body["plan"]["week_start"] == "2026-12-03"
+    assert polite_body["plan"]["week_end"] == "2026-12-16"
+
+    # 2. Informational org email notice with no deadline -> polite reply, no empty proposal
+    assert (
+        client.post(
+            "/sunny/org-email/connect",
+            headers=headers,
+            json={"email": "student@ds.study.iitm.ac.in"},
+        ).status_code
+        == 200
+    )
+    info_notice = client.post(
+        "/sunny/org-email/propose",
+        headers=headers,
+        json={
+            "messages": [
+                {
+                    "sender": "dean@study.iitm.ac.in",
+                    "subject": "Welcome to the new semester",
+                    "body": "Wishing everyone a wonderful learning term ahead!",
+                }
+            ]
+        },
+    )
+    assert info_notice.status_code == 201
+    info_body = info_notice.json()
+    assert info_body["nothing_to_schedule"] is True
+    assert info_body["requires_approval"] is False
+    assert info_body["proposal_id"] is None
+    assert "informational" in info_body["polite_message"].lower()
+
+    # 3. Recent 7-day notification with a deadline is extracted and proposed into rolling 14d schedule
+    def _mock_notif_ai(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "message": {
+                            "content": json.dumps(
+                                {
+                                    "items": [
+                                        {
+                                            "title": "Submit Deep Learning Assignment 3",
+                                            "start": None,
+                                            "end": None,
+                                            "deadline": "2026-12-12T23:59:00+05:30",
+                                            "duration_minutes": 90,
+                                            "priority": "P1",
+                                            "source_subject": "Recent Notification",
+                                        }
+                                    ]
+                                }
+                            )
+                        }
+                    }
+                ]
+            },
+        )
+
+    client.app.state.sunny_runner._ai_provider = AIProviderService(
+        groq_api_key="test-key",
+        transport=httpx.MockTransport(_mock_notif_ai),
+    )
+    asyncio.run(
+        client.app.state.notification_store.create_notification(
+            user_id="sunny-smart",
+            notif_type="system",
+            title="Upcoming IITM Deadline Alert",
+            message="Submit Deep Learning Assignment 3 by Dec 12 at 11:59 PM.",
+        )
+    )
+
+    planned = client.post(
+        "/sunny/weekly-plan",
+        headers=headers,
+        json={"start_date": "2026-12-03", "horizon_days": 14, "rolling": True, "allow_polite_empty": True},
+    )
+    assert planned.status_code == 201
+    planned_body = planned.json()
+    assert planned_body["nothing_to_schedule"] is False
+    assert planned_body["requires_approval"] is True
+    assert planned_body["notification_deadlines_found"] == 1
+    assert any(
+        t["title"] == "Submit Deep Learning Assignment 3"
+        for t in planned_body["plan"]["scheduled_tasks"]
+    )

@@ -124,13 +124,16 @@ type MokiState = {
     agent: AgentId
     durationMinutes?: number
     deadline?: string | null
+    start?: string | null
+    end?: string | null
   }) => Promise<void>
   removeTask: (id: string) => void
   addRoutine: (input: { title: string; days: string[]; start_time: string; end_time: string }) => Promise<void>
   removeRoutine: (id: string) => void
   addMemory: (category: MemoryCategory, text: string) => Promise<void>
   removeMemory: (id: string) => void
-  generateWeeklyPlan: (startDate?: string) => Promise<void>
+  generateWeeklyPlan: (startDate?: string, opts?: { horizonDays?: number; rolling?: boolean }) => Promise<void>
+  clearWeeklyPlan: () => void
   resolveWeeklyPlan: (proposalId: string, decision: ApprovalDecision) => Promise<void>
   connectOrgMail: (email: string) => Promise<boolean>
   disconnectOrgMail: () => Promise<void>
@@ -356,9 +359,11 @@ function formatSunnyPlanText(response: SunnyWeeklyPlanResponse): { text: string;
   }
 
   const summary =
-    scheduled.length > 0
-      ? `Sunny prepared a weekly plan (${plan.week_start} to ${plan.week_end}) with ${scheduled.length} scheduled task(s). Review and approve below to apply it.`
-      : `Sunny checked your week (${plan.week_start} to ${plan.week_end}). Add flexible tasks in My Tasks first so Sunny can slot them into open hours.`
+    response.nothing_to_schedule && response.polite_message
+      ? response.polite_message
+      : scheduled.length > 0
+        ? `Sunny prepared a weekly plan (${plan.week_start} to ${plan.week_end}) with ${scheduled.length} scheduled task(s). Review and approve below to apply it.`
+        : `Sunny checked your schedule (${plan.week_start} to ${plan.week_end}) — no unscheduled deadlines needed a calendar block right now.`
 
   return { text: summary, bullets }
 }
@@ -1164,6 +1169,8 @@ export function MokiProvider({ children }: { children: React.ReactNode }) {
         priority: input.priority,
         due_label: input.due,
         deadline: input.deadline ?? null,
+        start: input.start ?? null,
+        end: input.end ?? null,
         duration_minutes: input.durationMinutes ?? 60,
         agent: input.agent,
       })
@@ -1231,10 +1238,14 @@ export function MokiProvider({ children }: { children: React.ReactNode }) {
   )
 
   const generateWeeklyPlan = useCallback(
-    async (startDate?: string) => {
+    async (startDate?: string, opts?: { horizonDays?: number; rolling?: boolean }) => {
       setWeeklyPlanLoading(true)
       try {
-        const res = await createSunnyWeeklyPlan(startDate)
+        const res = await createSunnyWeeklyPlan(startDate, {
+          horizon_days: opts?.horizonDays ?? 7,
+          rolling: opts?.rolling ?? true,
+          allow_polite_empty: true,
+        })
         setWeeklyPlan(res)
         setWorkspaceError(null)
         await Promise.all([refreshWorkspace(), refreshNotifications()])
@@ -1246,6 +1257,10 @@ export function MokiProvider({ children }: { children: React.ReactNode }) {
     },
     [refreshWorkspace, refreshNotifications],
   )
+
+  const clearWeeklyPlan = useCallback(() => {
+    setWeeklyPlan(null)
+  }, [])
 
   const resolveWeeklyPlan = useCallback(
     async (proposalId: string, decision: ApprovalDecision) => {
@@ -1497,7 +1512,12 @@ export function MokiProvider({ children }: { children: React.ReactNode }) {
               }))
               await Promise.all([refreshWorkspace(), refreshNotifications()])
             } else {
-              const res = await createSunnyWeeklyPlan(parsed.startDate, { signal: controller.signal })
+              const res = await createSunnyWeeklyPlan(parsed.startDate, {
+                signal: controller.signal,
+                rolling: true,
+                horizon_days: 7,
+                allow_polite_empty: true,
+              })
               if (controller.signal.aborted) return
               setWeeklyPlan(res)
               const formatted = formatSunnyPlanText(res)
@@ -1505,7 +1525,7 @@ export function MokiProvider({ children }: { children: React.ReactNode }) {
                 ...m,
                 text: formatted.text,
                 bullets: formatted.bullets,
-                sunnyProposalId: res.proposal_id,
+                sunnyProposalId: res.proposal_id ?? undefined,
                 runStatus: res.requires_approval ? 'awaiting_approval' : 'completed',
                 error: undefined,
               }))
@@ -1810,6 +1830,7 @@ export function MokiProvider({ children }: { children: React.ReactNode }) {
       addMemory,
       removeMemory,
       generateWeeklyPlan,
+      clearWeeklyPlan,
       resolveWeeklyPlan,
       connectOrgMail,
       disconnectOrgMail,
@@ -1892,6 +1913,7 @@ export function MokiProvider({ children }: { children: React.ReactNode }) {
       addMemory,
       removeMemory,
       generateWeeklyPlan,
+      clearWeeklyPlan,
       resolveWeeklyPlan,
       connectOrgMail,
       disconnectOrgMail,

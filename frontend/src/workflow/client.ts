@@ -443,7 +443,11 @@ export async function executeAgent(
 
 export async function createSunnyWeeklyPlan(
   startDate?: string,
-  options: CreateRunOptions = {},
+  options: CreateRunOptions & {
+    horizon_days?: number
+    rolling?: boolean
+    allow_polite_empty?: boolean
+  } = {},
 ): Promise<SunnyWeeklyPlanResponse> {
   const baseUrl = getApiBaseUrl()
   const authHeaders = getAuthHeaders()
@@ -455,7 +459,12 @@ export async function createSunnyWeeklyPlan(
       Accept: 'application/json',
       ...authHeaders,
     },
-    body: JSON.stringify({ start_date: startDate ?? null }),
+    body: JSON.stringify({
+      start_date: startDate ?? null,
+      horizon_days: options.horizon_days ?? 7,
+      rolling: options.rolling ?? false,
+      allow_polite_empty: options.allow_polite_empty ?? false,
+    }),
     signal: options.signal,
   })
 
@@ -623,6 +632,9 @@ export async function createWorkspaceTask(input: {
   priority?: 'high' | 'medium' | 'low'
   due_label?: string
   deadline?: string | null
+  start?: string | null
+  end?: string | null
+  task_type?: 'fixed' | 'flexible'
   duration_minutes?: number
   agent?: AgentRoleId
   note?: string
@@ -639,7 +651,7 @@ export async function createWorkspaceTask(input: {
     },
     body: JSON.stringify({
       ...input,
-      task_type: 'flexible',
+      task_type: input.start && input.end ? 'fixed' : (input.task_type ?? 'flexible'),
     }),
   })
 

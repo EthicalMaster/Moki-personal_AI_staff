@@ -242,12 +242,13 @@ def create_app(
         timeout_seconds=resolved_settings.ai_timeout_seconds,
     )
 
-    # Initialize Sunny with the shared repository, profile store, notification callback, and AI provider.
+    # Initialize Sunny with the shared repository, profile store, notifications, and AI provider.
     resolved_sunny_runner = SunnyRunner(
         task_repository=resolved_task_repository,
         notification_callback=resolved_notification_service.notify,
         profile_store=resolved_profile_store,
         ai_provider=resolved_ai_provider,
+        notification_store=resolved_notification_store,
     )
 
     resolved_onboarding_engine = OnboardingEngine(
