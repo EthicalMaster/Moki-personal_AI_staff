@@ -30,6 +30,7 @@ declare global {
           initialize: (config: {
             client_id: string
             callback: (response: { credential: string }) => void
+            error_callback?: (error: { type?: string; message?: string }) => void
           }) => void
           renderButton: (
             el: HTMLElement,
@@ -92,6 +93,12 @@ export default function LoginPage() {
               setError(err instanceof Error ? err.message : 'Google sign-in failed.')
             })
             .finally(() => setSubmitting(false))
+        },
+        error_callback: (err) => {
+          const reason = err?.type || err?.message || 'popup_closed_or_blocked'
+          setError(
+            `Google popup could not open (${reason}). Check Google Cloud Authorized JavaScript origins for this domain or use "Continue with Google (Supabase OAuth)" above.`,
+          )
         },
       })
       googleBtnRef.current.innerHTML = ''

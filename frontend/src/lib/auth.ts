@@ -315,11 +315,14 @@ export async function signInWithGoogle(): Promise<void> {
   }
   const redirectTo =
     typeof window !== 'undefined' ? `${window.location.origin}/auth/callback` : undefined
-  const { error } = await supabase.auth.signInWithOAuth({
+  const { data, error } = await supabase.auth.signInWithOAuth({
     provider: 'google',
     options: { redirectTo },
   })
   if (error) throw new Error(error.message)
+  if (data?.url && typeof window !== 'undefined') {
+    window.location.assign(data.url)
+  }
 }
 
 export async function signInWithGoogleCredential(credential: string): Promise<AuthUser> {
