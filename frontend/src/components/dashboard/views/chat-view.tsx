@@ -1,6 +1,5 @@
 'use client'
 
-import Image from 'next/image'
 import { useEffect, useRef } from 'react'
 import {
   AlertCircle,
@@ -13,6 +12,7 @@ import {
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { agentById } from '@/lib/moki-data'
+import { MokiCompanion } from '@/components/moki-companion'
 import { MokiMark } from '@/components/moki-logo'
 import { safeExternalHref } from '@/workflow/markdown'
 import type { RunStatus } from '@/workflow/types'
@@ -69,16 +69,8 @@ export function ChatView() {
       <div className={cn('min-w-0 flex-1', empty ? 'flex flex-col justify-center py-4' : 'pb-8')} aria-live="polite">
         {empty ? (
           <div className="flex flex-col items-center py-2 text-center">
-            <div className="relative size-32 overflow-hidden rounded-full bg-[#f7f1e5] shadow-soft motion-safe:animate-moki-breathe sm:size-40">
-              <Image
-                src="/images/moki-mascot.png"
-                alt="Moki mascot waving hello"
-                fill
-                sizes="160px"
-                className="scale-[1.9] object-cover"
-              />
-            </div>
-            <h2 className="mt-5 font-serif text-3xl text-plum">Hi, I&apos;m Moki.</h2>
+            <MokiCompanion expression="idle" size="lg" label="Moki ready to coordinate" />
+            <h2 className="mt-4 font-serif text-3xl text-plum">Hi, I&apos;m Moki.</h2>
             <p className="mt-2 max-w-md text-pretty text-plum-soft">
               Tell me what you need in plain language — I&apos;ll plan the steps, bring in the right specialists, review their work, and give you one clear answer.
             </p>

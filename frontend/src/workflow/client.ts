@@ -18,9 +18,15 @@ import type {
   MemoryCategory,
   NotificationItem,
   NotificationListResponse,
+  OnboardingStepResponse,
+  PrimaryFocus,
+  RunDetailResponse,
   RunEvent,
+  RunListResponse,
   SunnyApprovalResponse,
   SunnyWeeklyPlanResponse,
+  UpdateProfileRequest,
+  UserProfileRecord,
   WorkspaceStateResponse,
 } from './types'
 
@@ -625,6 +631,150 @@ export async function deleteNotification(notificationId: string): Promise<void> 
     throw await parseErrorResponse(response)
   }
 }
+
+export async function fetchProfile(): Promise<UserProfileRecord> {
+  const baseUrl = getApiBaseUrl()
+  const authHeaders = getAuthHeaders()
+  const response = await fetch(`${baseUrl}/profile`, {
+    method: 'GET',
+    headers: { Accept: 'application/json', ...authHeaders },
+  })
+  if (!response.ok) throw await parseErrorResponse(response)
+  const data = (await response.json()) as { profile: UserProfileRecord }
+  return data.profile
+}
+
+export async function updateProfile(payload: UpdateProfileRequest): Promise<UserProfileRecord> {
+  const baseUrl = getApiBaseUrl()
+  const authHeaders = getAuthHeaders()
+  const response = await fetch(`${baseUrl}/profile`, {
+    method: 'PATCH',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+      ...authHeaders,
+    },
+    body: JSON.stringify(payload),
+  })
+  if (!response.ok) throw await parseErrorResponse(response)
+  const data = (await response.json()) as { profile: UserProfileRecord }
+  return data.profile
+}
+
+export async function fetchOnboardingState(): Promise<OnboardingStepResponse> {
+  const baseUrl = getApiBaseUrl()
+  const authHeaders = getAuthHeaders()
+  const response = await fetch(`${baseUrl}/onboarding/state`, {
+    method: 'GET',
+    headers: { Accept: 'application/json', ...authHeaders },
+  })
+  if (!response.ok) throw await parseErrorResponse(response)
+  return (await response.json()) as OnboardingStepResponse
+}
+
+export async function submitOnboardingAnswer(payload: {
+  question_id?: string | null
+  answer: unknown
+}): Promise<OnboardingStepResponse> {
+  const baseUrl = getApiBaseUrl()
+  const authHeaders = getAuthHeaders()
+  const response = await fetch(`${baseUrl}/onboarding/answer`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+      ...authHeaders,
+    },
+    body: JSON.stringify(payload),
+  })
+  if (!response.ok) throw await parseErrorResponse(response)
+  return (await response.json()) as OnboardingStepResponse
+}
+
+export async function onboardingBack(): Promise<OnboardingStepResponse> {
+  const baseUrl = getApiBaseUrl()
+  const authHeaders = getAuthHeaders()
+  const response = await fetch(`${baseUrl}/onboarding/back`, {
+    method: 'POST',
+    headers: { Accept: 'application/json', ...authHeaders },
+  })
+  if (!response.ok) throw await parseErrorResponse(response)
+  return (await response.json()) as OnboardingStepResponse
+}
+
+export async function onboardingSkip(skipAll = false): Promise<OnboardingStepResponse> {
+  const baseUrl = getApiBaseUrl()
+  const authHeaders = getAuthHeaders()
+  const response = await fetch(`${baseUrl}/onboarding/skip`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+      ...authHeaders,
+    },
+    body: JSON.stringify({ skip_all: skipAll }),
+  })
+  if (!response.ok) throw await parseErrorResponse(response)
+  return (await response.json()) as OnboardingStepResponse
+}
+
+export async function onboardingRestart(): Promise<OnboardingStepResponse> {
+  const baseUrl = getApiBaseUrl()
+  const authHeaders = getAuthHeaders()
+  const response = await fetch(`${baseUrl}/onboarding/restart`, {
+    method: 'POST',
+    headers: { Accept: 'application/json', ...authHeaders },
+  })
+  if (!response.ok) throw await parseErrorResponse(response)
+  return (await response.json()) as OnboardingStepResponse
+}
+
+export async function onboardingResume(): Promise<OnboardingStepResponse> {
+  const baseUrl = getApiBaseUrl()
+  const authHeaders = getAuthHeaders()
+  const response = await fetch(`${baseUrl}/onboarding/resume`, {
+    method: 'POST',
+    headers: { Accept: 'application/json', ...authHeaders },
+  })
+  if (!response.ok) throw await parseErrorResponse(response)
+  return (await response.json()) as OnboardingStepResponse
+}
+
+export async function fetchRecentRuns(
+  options: CreateRunOptions & { limit?: number; includeEvents?: boolean } = {},
+): Promise<RunListResponse> {
+  const baseUrl = getApiBaseUrl()
+  const authHeaders = getAuthHeaders()
+  const params = new URLSearchParams()
+  if (options.limit) params.set('limit', String(options.limit))
+  if (options.includeEvents) params.set('include_events', 'true')
+  const qs = params.toString()
+
+  const response = await fetch(`${baseUrl}/runs${qs ? `?${qs}` : ''}`, {
+    method: 'GET',
+    headers: { Accept: 'application/json', ...authHeaders },
+    signal: options.signal,
+  })
+  if (!response.ok) throw await parseErrorResponse(response)
+  return (await response.json()) as RunListResponse
+}
+
+export async function fetchRunDetail(
+  runId: string,
+  options: CreateRunOptions = {},
+): Promise<RunDetailResponse> {
+  const baseUrl = getApiBaseUrl()
+  const authHeaders = getAuthHeaders()
+  const response = await fetch(`${baseUrl}/runs/${encodeURIComponent(runId)}`, {
+    method: 'GET',
+    headers: { Accept: 'application/json', ...authHeaders },
+    signal: options.signal,
+  })
+  if (!response.ok) throw await parseErrorResponse(response)
+  return (await response.json()) as RunDetailResponse
+}
+
+export type { PrimaryFocus }
 
 function isRunEvent(value: unknown): value is RunEvent {
   if (!value || typeof value !== 'object') return false

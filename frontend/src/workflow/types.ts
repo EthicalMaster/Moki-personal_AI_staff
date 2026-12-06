@@ -178,6 +178,7 @@ export type BackendTask = {
   agent?: AgentRoleId
   status?: string
   created_at?: string
+  completed_at?: string | null
 }
 
 export type BackendRoutine = {
@@ -241,4 +242,127 @@ export type NotificationItem = {
 export type NotificationListResponse = {
   notifications: NotificationItem[]
   unread_count: number
+}
+
+export type PrimaryFocus = 'studies' | 'professional' | 'personal' | 'multiple'
+export type OnboardingStatus = 'not_started' | 'in_progress' | 'completed' | 'skipped'
+
+export type AgentPreferences = {
+  moki: {
+    main_goals: string[]
+    responsibilities: string[]
+    interaction_style: 'concise' | 'conversational' | 'structured'
+    proactive_suggestions: boolean
+  }
+  scout: {
+    research_interests: string[]
+    research_depth: 'concise' | 'balanced' | 'deep'
+    source_quality: 'broad' | 'authoritative_only' | 'academic_and_official'
+  }
+  sunny: {
+    work_start: string
+    work_end: string
+    schedule_style: 'balanced' | 'deep_work_blocks' | 'light_buffers'
+    protected_routine_notes: string[]
+  }
+  pip: {
+    task_categories: string[]
+    priority_bias: 'deadline_driven' | 'balanced' | 'impact_first'
+    reminder_style: 'standard' | 'early_warnings' | 'minimal'
+  }
+  echo: {
+    tone: 'warm' | 'professional' | 'casual' | 'executive'
+    response_length: 'concise' | 'balanced' | 'detailed'
+    formality: 'casual' | 'neutral' | 'formal'
+  }
+}
+
+export type IntegrationPermissions = {
+  proactive_suggestions_approved: boolean
+  academic_calendar_interest: boolean
+  gmail_notifications_interest: boolean
+  google_calendar_interest: boolean
+  external_data_access_active: boolean
+}
+
+export type UserProfileRecord = {
+  user_id: string
+  display_name?: string | null
+  primary_focus?: PrimaryFocus | null
+  role_or_context?: string | null
+  onboarding_status: OnboardingStatus
+  onboarding_state: {
+    current_question_id?: string | null
+    answered_questions: string[]
+    skipped_questions: string[]
+    history_stack: string[]
+    last_actions: string[]
+  }
+  agent_preferences: AgentPreferences
+  integration_permissions: IntegrationPermissions
+  created_at: string
+  updated_at: string
+  completed_at?: string | null
+}
+
+export type QuestionOption = {
+  id: string
+  label: string
+  description?: string | null
+}
+
+export type QuestionDefinition = {
+  question_id: string
+  question_text: string
+  moki_prompt: string
+  answer_type: 'single_select' | 'multi_select' | 'short_text' | 'time_window'
+  available_options: QuestionOption[]
+  required: boolean
+  skip_allowed: boolean
+  allow_free_text: boolean
+  placeholder?: string | null
+}
+
+export type OnboardingProgress = {
+  answered_count: number
+  estimated_total: number
+  percent: number
+  can_go_back: boolean
+}
+
+export type OnboardingStepResponse = {
+  profile: UserProfileRecord
+  current_question: QuestionDefinition | null
+  progress: OnboardingProgress
+  applied_actions: string[]
+}
+
+export type UpdateProfileRequest = {
+  display_name?: string | null
+  primary_focus?: PrimaryFocus | null
+  role_or_context?: string | null
+  agent_preferences?: AgentPreferences
+  integration_permissions?: IntegrationPermissions
+}
+
+export type RunSummaryRecord = {
+  run_id: string
+  message: string
+  status: RunStatus
+  created_at: string
+  updated_at: string
+  last_seq: number
+  current_proposal_id?: string | null
+  approved_proposal_id?: string | null
+  approval_decision?: ApprovalDecision | null
+  events: RunEvent[]
+}
+
+export type RunListResponse = {
+  runs: RunSummaryRecord[]
+}
+
+export type RunDetailResponse = {
+  run: RunSummaryRecord
+  events: RunEvent[]
 }

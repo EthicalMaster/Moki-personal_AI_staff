@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 from app.services.ai_provider import (
     AIProviderError,
     AIProviderNotConfiguredError,
@@ -38,15 +40,35 @@ class EchoAgent:
     def __init__(self, *, ai_provider: AIProviderService) -> None:
         self._ai_provider = ai_provider
 
-    async def write(self, instruction: str) -> str:
+    async def write(
+        self,
+        instruction: str,
+        *,
+        preferences: dict[str, Any] | None = None,
+    ) -> str:
         """Execute a writing, rewriting, summarizing, or tone-adjustment request."""
         cleaned = instruction.strip()
         if not cleaned:
             raise ValueError("Writing instruction must not be blank.")
 
+        system_prompt = ECHO_SYSTEM_PROMPT
+        if preferences:
+            tone = preferences.get("tone")
+            length = preferences.get("response_length")
+            formality = preferences.get("formality")
+            pref_notes = []
+            if tone:
+                pref_notes.append(f"Preferred tone: {tone}")
+            if length:
+                pref_notes.append(f"Preferred length: {length}")
+            if formality:
+                pref_notes.append(f"Formality: {formality}")
+            if pref_notes:
+                system_prompt += "\n\nUser communication preferences:\n- " + "\n- ".join(pref_notes)
+
         try:
             result = await self._ai_provider.generate_text(
-                system_prompt=ECHO_SYSTEM_PROMPT,
+                system_prompt=system_prompt,
                 user_prompt=cleaned,
                 temperature=0.5,
             )

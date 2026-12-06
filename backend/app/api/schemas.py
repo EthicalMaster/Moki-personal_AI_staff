@@ -171,3 +171,40 @@ class AgentExecuteResponse(BaseModel):
     agent: AgentName
     answer: str
     sources: list[AgentSource] = Field(default_factory=list)
+
+
+class RunEventRecord(BaseModel):
+    """Serialized persisted event returned by run history endpoints."""
+
+    run_id: str
+    seq: int
+    type: EventType
+    data: dict[str, Any] = Field(default_factory=dict)
+
+
+class RunSummaryItem(BaseModel):
+    """Summary of a persisted workflow run owned by the caller."""
+
+    run_id: str
+    message: str
+    status: RunStatus
+    created_at: datetime
+    updated_at: datetime
+    last_seq: int = 0
+    current_proposal_id: str | None = None
+    approved_proposal_id: str | None = None
+    approval_decision: ApprovalDecision | None = None
+    events: list[RunEventRecord] = Field(default_factory=list)
+
+
+class RunListResponse(BaseModel):
+    """Response returned by GET /runs."""
+
+    runs: list[RunSummaryItem] = Field(default_factory=list)
+
+
+class RunDetailResponse(BaseModel):
+    """Response returned by GET /runs/{run_id}."""
+
+    run: RunSummaryItem
+    events: list[RunEventRecord] = Field(default_factory=list)

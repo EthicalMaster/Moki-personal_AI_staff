@@ -21,26 +21,58 @@ const fredoka = Fredoka({
 })
 
 export const metadata: Metadata = {
-  title: 'Moki – Your Personal AI Workforce',
+  metadataBase: new URL(process.env.NEXT_PUBLIC_SITE_URL || 'http://localhost:3000'),
+  title: 'Moki – Your Personal AI Staff',
   description:
-    'Moki brings a team of AI specialists together to research, plan, organise and draft for you, so you can get on with your day.',
-  generator: 'v0.app',
+    'Moki coordinates your specialist AI crew—Scout, Sunny, Pip, and Echo—to research, schedule, organize, and draft with clear human approvals.',
+  applicationName: 'Moki',
+  openGraph: {
+    title: 'Moki – Your Personal AI Staff',
+    description:
+      'Your calm AI coordinator orchestrating Scout, Sunny, Pip, and Echo for research, tasks, scheduling, and drafting.',
+    type: 'website',
+    images: [
+      {
+        url: '/images/moki-mascot.png',
+        width: 1408,
+        height: 768,
+        alt: 'Moki personal AI coordinator mascot',
+      },
+    ],
+  },
+  twitter: {
+    card: 'summary_large_image',
+    title: 'Moki – Your Personal AI Staff',
+    description:
+      'Your calm AI coordinator orchestrating Scout, Sunny, Pip, and Echo.',
+    images: ['/images/moki-mascot.png'],
+  },
   icons: {
     icon: [
       {
         url: '/icon-light-32x32.png',
         media: '(prefers-color-scheme: light)',
+        sizes: '32x32',
+        type: 'image/png',
       },
       {
         url: '/icon-dark-32x32.png',
         media: '(prefers-color-scheme: dark)',
+        sizes: '32x32',
+        type: 'image/png',
       },
       {
         url: '/icon.svg',
         type: 'image/svg+xml',
       },
     ],
-    apple: '/apple-icon.png',
+    apple: [
+      {
+        url: '/apple-icon.png',
+        sizes: '180x180',
+        type: 'image/png',
+      },
+    ],
   },
 }
 

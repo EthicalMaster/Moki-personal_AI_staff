@@ -64,6 +64,13 @@
   --animate-float: float 7s ease-in-out infinite;
   --animate-float-slow: float 10s ease-in-out infinite;
   --animate-moki-breathe: moki-breathe 4.5s ease-in-out infinite;
+  --animate-moki-ask: moki-ask 2.8s ease-in-out infinite;
+  --animate-moki-celebrate: moki-celebrate 1.4s ease-in-out infinite;
+  --animate-moki-leaf-sway: moki-leaf-sway 3.8s ease-in-out infinite;
+  --animate-moki-leaf-perk: moki-leaf-perk 1.2s ease-in-out infinite;
+  --animate-moki-write: moki-write 0.9s ease-in-out infinite;
+  --animate-moki-blink: moki-blink 4.2s ease-in-out infinite;
+  --animate-moki-oops: moki-oops 1.6s ease-in-out infinite;
   --animate-pop-in: pop-in 0.25s cubic-bezier(0.22, 1, 0.36, 1) both;
   --animate-fade-up: fade-up 0.9s cubic-bezier(0.22, 1, 0.36, 1) both;
   --animate-card-in: card-in 1s cubic-bezier(0.22, 1, 0.36, 1) both;
@@ -125,10 +132,90 @@
   @keyframes moki-breathe {
     0%,
     100% {
-      transform: translateY(0) scale(1);
+      transform: translateY(0) scale(1, 1);
     }
     50% {
-      transform: translateY(-4px) scale(1.015);
+      transform: translateY(-4px) scale(1.015, 0.99);
+    }
+  }
+  @keyframes moki-ask {
+    0%,
+    100% {
+      transform: translateY(0) rotate(0deg);
+    }
+    40% {
+      transform: translateY(-4px) rotate(-3deg);
+    }
+    75% {
+      transform: translateY(-2px) rotate(-1.5deg);
+    }
+  }
+  @keyframes moki-celebrate {
+    0%,
+    100% {
+      transform: translateY(0) scale(1, 1);
+    }
+    35% {
+      transform: translateY(-9px) scale(0.98, 1.03);
+    }
+    65% {
+      transform: translateY(1px) scale(1.03, 0.96);
+    }
+  }
+  @keyframes moki-leaf-sway {
+    0%,
+    100% {
+      transform: rotate(0deg);
+    }
+    50% {
+      transform: rotate(4deg);
+    }
+  }
+  @keyframes moki-leaf-perk {
+    0%,
+    100% {
+      transform: translateY(0) scale(1) rotate(-3deg);
+    }
+    50% {
+      transform: translateY(-2.5px) scale(1.06) rotate(4deg);
+    }
+  }
+  @keyframes moki-write {
+    0%,
+    100% {
+      transform: translate(0, 0) rotate(0deg);
+    }
+    25% {
+      transform: translate(-1.5px, -2px) rotate(-4deg);
+    }
+    50% {
+      transform: translate(1.5px, 0.5px) rotate(3deg);
+    }
+    75% {
+      transform: translate(-1px, -1.5px) rotate(-2deg);
+    }
+  }
+  @keyframes moki-blink {
+    0%,
+    44%,
+    48%,
+    100% {
+      transform: scaleY(1);
+    }
+    46% {
+      transform: scaleY(0.08);
+    }
+  }
+  @keyframes moki-oops {
+    0%,
+    100% {
+      transform: rotate(0deg);
+    }
+    25% {
+      transform: rotate(-4deg);
+    }
+    75% {
+      transform: rotate(3deg);
     }
   }
 }

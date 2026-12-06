@@ -1,7 +1,8 @@
 'use client'
 
 import { useMemo, useState } from 'react'
-import { ArrowRight, CalendarDays, CheckCircle2, Hourglass, PartyPopper, Plus, TriangleAlert } from 'lucide-react'
+import { ArrowRight, CalendarDays, CheckCircle2, Hourglass, PartyPopper, Plus, Sparkles, TriangleAlert } from 'lucide-react'
+import { MokiCompanion } from '@/components/moki-companion'
 import { agents, type ScheduleEvent } from '@/lib/moki-data'
 import { useMoki } from '../moki-store'
 import { AskMokiInput } from '../ask-moki-input'
@@ -24,9 +25,14 @@ function formatClock(iso: string): string {
 }
 
 export function OverviewView() {
-  const { tasks, routines, activities, thinking, workspaceError, setView, sendMessage } = useMoki()
+  const { authUser, profile, tasks, routines, activities, thinking, workspaceError, setView, sendMessage } = useMoki()
   const [adding, setAdding] = useState(false)
   const [now] = useState(() => new Date())
+
+  const firstName =
+    profile?.display_name?.trim().split(' ')[0] ||
+    authUser?.name?.trim().split(' ')[0] ||
+    null
 
   const done = tasks.filter((t) => t.done).length
   const pending = tasks.filter((t) => !t.done)
@@ -82,21 +88,51 @@ export function OverviewView() {
       <section className="relative overflow-hidden rounded-[2rem] bg-lavender p-6 sm:p-8">
         <div aria-hidden="true" className="absolute -right-10 -top-10 size-48 rounded-full bg-blush/70" />
         <div aria-hidden="true" className="absolute -bottom-16 right-24 size-40 rounded-full bg-butter/70" />
-        <div className="relative flex flex-col gap-6 lg:flex-row lg:items-end lg:justify-between">
-          <div>
-            <p className="font-rounded text-sm text-plum-soft" suppressHydrationWarning>
-              {dateLabel} · {greeting(now.getHours())}
-            </p>
-            <h1 className="mt-2 max-w-xl text-balance font-serif text-4xl font-medium leading-tight tracking-tight text-plum sm:text-5xl">
-              Hey there! Ready to make today easier?
-            </h1>
-            <p className="mt-3 max-w-lg text-plum/75">
-              {tasks.length === 0
-                ? 'Your workspace is clear. Add a task, generate a weekly plan with /sunny, or ask Moki below.'
-                : `You have ${pending.length} pending ${pending.length === 1 ? 'task' : 'tasks'} and ${done} completed.`}
-            </p>
+        <div className="relative flex flex-col gap-6 lg:flex-row lg:items-center lg:justify-between">
+          <div className="flex flex-col gap-5 sm:flex-row sm:items-center">
+            <div className="hidden shrink-0 sm:block">
+              <MokiCompanion
+                expression={thinking !== null ? 'thinking' : 'idle'}
+                size="md"
+                label={thinking !== null ? 'Moki coordinating your crew' : 'Moki ready in your workspace'}
+              />
+            </div>
+            <div>
+              <p className="font-rounded text-sm text-plum-soft" suppressHydrationWarning>
+                {dateLabel} · {greeting(now.getHours())}
+              </p>
+              <h1 className="mt-1.5 max-w-xl text-balance font-serif text-4xl font-medium leading-tight tracking-tight text-plum sm:text-5xl">
+                {firstName ? `Hey ${firstName}! Ready to make today easier?` : 'Hey there! Ready to make today easier?'}
+              </h1>
+              <p className="mt-2.5 max-w-lg text-plum/75">
+                {tasks.length === 0
+                  ? 'Your workspace is clear. Pick a quick crew proposal below, add a task, or ask Moki anything.'
+                  : `You have ${pending.length} pending ${pending.length === 1 ? 'task' : 'tasks'} and ${done} completed.`}
+              </p>
+              <div className="mt-4 flex flex-wrap gap-2">
+                {[
+                  { label: 'Plan my day with Sunny', prompt: 'Help me plan my schedule for today around my priorities.' },
+                  { label: 'Extract tasks with Pip', prompt: '/pip Review my top priorities for today and suggest what to tackle first.' },
+                  { label: 'Research brief with Scout', prompt: '/scout Gather concise background notes on my current focus.' },
+                ].map((chip) => (
+                  <button
+                    key={chip.label}
+                    type="button"
+                    disabled={!!thinking}
+                    onClick={() => {
+                      sendMessage(chip.prompt)
+                      setView('chat')
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-full border border-plum/15 bg-white/85 px-3 py-1.5 font-rounded text-xs font-medium text-plum shadow-xs transition-transform hover:-translate-y-0.5 hover:bg-white disabled:opacity-50"
+                  >
+                    <Sparkles className="size-3 text-plum-soft" aria-hidden="true" />
+                    {chip.label}
+                  </button>
+                ))}
+              </div>
+            </div>
           </div>
-          <div className="w-full rounded-3xl bg-white/80 p-4 backdrop-blur sm:w-64">
+          <div className="w-full shrink-0 rounded-3xl bg-white/80 p-4 backdrop-blur lg:w-64">
             <div className="flex items-baseline justify-between">
               <span className="font-rounded text-sm text-plum-soft">Today&apos;s progress</span>
               <span className="font-serif text-2xl text-plum">{progress}%</span>

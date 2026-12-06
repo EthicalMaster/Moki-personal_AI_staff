@@ -103,6 +103,7 @@ export type Task = {
   durationMinutes?: number | null
   deadline?: string | null
   taskType?: 'fixed' | 'flexible'
+  completedAt?: string | null
 }
 
 export type ScheduleEvent = {

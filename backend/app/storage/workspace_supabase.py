@@ -1,0 +1,358 @@
+"""Supabase PostgREST-backed TaskRepository for persistent workspace data and Sunny proposals."""
+
+from __future__ import annotations
+
+from datetime import UTC, date, datetime
+from typing import Any
+from urllib.parse import urlsplit
+from uuid import uuid4
+
+import httpx
+
+
+def _serialize_json_safe(value: Any) -> Any:
+    if isinstance(value, (datetime, date)):
+        return value.isoformat()
+    if isinstance(value, dict):
+        return {k: _serialize_json_safe(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_serialize_json_safe(item) for item in value]
+    return value
+
+
+def _task_row_to_dict(row: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "id": row["id"],
+        "title": row["title"],
+        "note": row.get("note"),
+        "start": row.get("start_at"),
+        "end": row.get("end_at"),
+        "duration_minutes": row.get("duration_minutes"),
+        "deadline": row.get("deadline"),
+        "due_label": row.get("due_label"),
+        "priority": row.get("priority", "P2"),
+        "task_type": row.get("task_type", "flexible"),
+        "agent": row.get("agent", "task"),
+        "status": row.get("status", "pending"),
+        "created_at": row.get("created_at"),
+        "completed_at": row.get("completed_at"),
+    }
+
+
+def _task_dict_to_row(user_id: str, task: dict[str, Any]) -> dict[str, Any]:
+    now_iso = datetime.now(UTC).isoformat()
+    return {
+        "id": task.get("id") or f"task-{uuid4().hex[:10]}",
+        "user_id": user_id,
+        "title": str(task.get("title") or "").strip() or "Untitled task",
+        "note": task.get("note"),
+        "start_at": _serialize_json_safe(task.get("start")),
+        "end_at": _serialize_json_safe(task.get("end")),
+        "duration_minutes": task.get("duration_minutes"),
+        "deadline": _serialize_json_safe(task.get("deadline")),
+        "due_label": task.get("due_label"),
+        "priority": task.get("priority") or "P2",
+        "task_type": task.get("task_type") or ("fixed" if task.get("start") and task.get("end") else "flexible"),
+        "agent": task.get("agent") or "task",
+        "status": task.get("status") or "pending",
+        "created_at": _serialize_json_safe(task.get("created_at")) or now_iso,
+        "completed_at": _serialize_json_safe(task.get("completed_at")),
+    }
+
+
+class SupabaseTaskRepository:
+    """PostgreSQL-backed TaskRepository using Supabase PostgREST."""
+
+    def __init__(
+        self,
+        *,
+        supabase_url: str,
+        supabase_secret_key: str,
+        client: httpx.AsyncClient | None = None,
+    ) -> None:
+        raw_url = supabase_url.strip().rstrip("/")
+        if not raw_url:
+            raise ValueError("SUPABASE_URL must not be blank.")
+        parsed = urlsplit(raw_url)
+        if parsed.scheme not in ("http", "https") or not parsed.netloc:
+            raise ValueError("SUPABASE_URL must be a valid http(s) project base URL.")
+        path = parsed.path.rstrip("/")
+        if path and path != "/rest/v1" and not path.startswith("/rest/v1/"):
+            raise ValueError(
+                "SUPABASE_URL must be the project base URL (e.g. https://<project-ref>.supabase.co)."
+            )
+
+        base_url = f"{parsed.scheme}://{parsed.netloc}"
+        secret = supabase_secret_key.strip()
+        if not secret:
+            raise ValueError("SUPABASE_SECRET_KEY must not be blank.")
+
+        self._rest_url = f"{base_url}/rest/v1"
+        self._owns_client = client is None
+        self._client = client or httpx.AsyncClient(
+            headers={
+                "apikey": secret,
+                "Authorization": f"Bearer {secret}",
+                "Content-Type": "application/json",
+            },
+            timeout=15.0,
+        )
+
+    async def aclose(self) -> None:
+        if self._owns_client:
+            await self._client.aclose()
+
+    async def list_for_user(self, user_id: str) -> list[dict[str, Any]]:
+        resp = await self._client.get(
+            f"{self._rest_url}/workspace_tasks",
+            params={
+                "user_id": f"eq.{user_id}",
+                "select": "*",
+                "order": "created_at.asc",
+            },
+        )
+        resp.raise_for_status()
+        rows = resp.json()
+        return [_task_row_to_dict(row) for row in rows] if isinstance(rows, list) else []
+
+    async def add_for_user(self, user_id: str, task: dict[str, Any]) -> None:
+        row = _task_dict_to_row(user_id, task)
+        resp = await self._client.post(
+            f"{self._rest_url}/workspace_tasks",
+            json=row,
+            headers={"Prefer": "return=representation"},
+        )
+        resp.raise_for_status()
+
+    async def update_tasks_for_user(
+        self,
+        user_id: str,
+        updates: list[dict[str, Any]],
+    ) -> None:
+        existing = await self.list_for_user(user_id)
+        existing_ids = {t.get("id") for t in existing}
+        for update in updates:
+            task_id = update.get("id")
+            if task_id not in existing_ids:
+                raise ValueError(f"Task '{task_id}' was not found.")
+
+        for update in updates:
+            task_id = str(update["id"])
+            patch_body: dict[str, Any] = {}
+            for key, value in update.items():
+                if key == "id":
+                    continue
+                if key == "start":
+                    patch_body["start_at"] = _serialize_json_safe(value)
+                elif key == "end":
+                    patch_body["end_at"] = _serialize_json_safe(value)
+                else:
+                    patch_body[key] = _serialize_json_safe(value)
+
+            if not patch_body:
+                continue
+
+            resp = await self._client.patch(
+                f"{self._rest_url}/workspace_tasks",
+                params={"id": f"eq.{task_id}", "user_id": f"eq.{user_id}"},
+                json=patch_body,
+                headers={"Prefer": "return=representation"},
+            )
+            resp.raise_for_status()
+
+    async def delete_for_user(self, user_id: str, task_id: str) -> bool:
+        resp = await self._client.delete(
+            f"{self._rest_url}/workspace_tasks",
+            params={"id": f"eq.{task_id}", "user_id": f"eq.{user_id}"},
+            headers={"Prefer": "return=representation"},
+        )
+        resp.raise_for_status()
+        rows = resp.json()
+        return isinstance(rows, list) and len(rows) > 0
+
+    async def list_routines_for_user(self, user_id: str) -> list[dict[str, Any]]:
+        resp = await self._client.get(
+            f"{self._rest_url}/workspace_routines",
+            params={
+                "user_id": f"eq.{user_id}",
+                "select": "id,title,days,start_time,end_time,created_at",
+                "order": "created_at.asc",
+            },
+        )
+        resp.raise_for_status()
+        rows = resp.json()
+        return list(rows) if isinstance(rows, list) else []
+
+    async def add_routine_for_user(self, user_id: str, routine: dict[str, Any]) -> None:
+        row = {
+            "id": routine.get("id") or f"routine-{uuid4().hex[:10]}",
+            "user_id": user_id,
+            "title": routine["title"],
+            "days": list(routine.get("days") or []),
+            "start_time": routine["start_time"],
+            "end_time": routine["end_time"],
+            "created_at": datetime.now(UTC).isoformat(),
+        }
+        resp = await self._client.post(
+            f"{self._rest_url}/workspace_routines",
+            json=row,
+            headers={"Prefer": "return=representation"},
+        )
+        resp.raise_for_status()
+
+    async def delete_routine_for_user(self, user_id: str, routine_id: str) -> bool:
+        resp = await self._client.delete(
+            f"{self._rest_url}/workspace_routines",
+            params={"id": f"eq.{routine_id}", "user_id": f"eq.{user_id}"},
+            headers={"Prefer": "return=representation"},
+        )
+        resp.raise_for_status()
+        rows = resp.json()
+        return isinstance(rows, list) and len(rows) > 0
+
+    async def list_memories_for_user(self, user_id: str) -> list[dict[str, Any]]:
+        resp = await self._client.get(
+            f"{self._rest_url}/workspace_memories",
+            params={
+                "user_id": f"eq.{user_id}",
+                "select": "id,category,text,created_at",
+                "order": "created_at.desc",
+            },
+        )
+        resp.raise_for_status()
+        rows = resp.json()
+        return list(rows) if isinstance(rows, list) else []
+
+    async def add_memory_for_user(
+        self,
+        user_id: str,
+        memory: dict[str, Any],
+    ) -> dict[str, Any]:
+        record = {
+            "id": memory.get("id") or f"mem-{uuid4().hex[:10]}",
+            "user_id": user_id,
+            "category": memory.get("category", "Preferences"),
+            "text": memory["text"],
+            "created_at": memory.get("created_at") or datetime.now(UTC).isoformat(),
+        }
+        resp = await self._client.post(
+            f"{self._rest_url}/workspace_memories",
+            json=record,
+            headers={"Prefer": "return=representation"},
+        )
+        resp.raise_for_status()
+        rows = resp.json()
+        if isinstance(rows, list) and rows:
+            return {k: v for k, v in rows[0].items() if k != "user_id"}
+        return {k: v for k, v in record.items() if k != "user_id"}
+
+    async def delete_memory_for_user(self, user_id: str, memory_id: str) -> bool:
+        resp = await self._client.delete(
+            f"{self._rest_url}/workspace_memories",
+            params={"id": f"eq.{memory_id}", "user_id": f"eq.{user_id}"},
+            headers={"Prefer": "return=representation"},
+        )
+        resp.raise_for_status()
+        rows = resp.json()
+        return isinstance(rows, list) and len(rows) > 0
+
+    async def list_activities_for_user(self, user_id: str) -> list[dict[str, Any]]:
+        resp = await self._client.get(
+            f"{self._rest_url}/workspace_activities",
+            params={
+                "user_id": f"eq.{user_id}",
+                "select": "id,agent,text,created_at",
+                "order": "created_at.desc",
+                "limit": "100",
+            },
+        )
+        resp.raise_for_status()
+        rows = resp.json()
+        return list(rows) if isinstance(rows, list) else []
+
+    async def add_activity_for_user(
+        self,
+        user_id: str,
+        *,
+        agent: str,
+        text: str,
+    ) -> dict[str, Any]:
+        entry = {
+            "id": f"act-{uuid4().hex[:10]}",
+            "user_id": user_id,
+            "agent": agent,
+            "text": text,
+            "created_at": datetime.now(UTC).isoformat(),
+        }
+        resp = await self._client.post(
+            f"{self._rest_url}/workspace_activities",
+            json=entry,
+            headers={"Prefer": "return=representation"},
+        )
+        resp.raise_for_status()
+        rows = resp.json()
+        if isinstance(rows, list) and rows:
+            return {k: v for k, v in rows[0].items() if k != "user_id"}
+        return {k: v for k, v in entry.items() if k != "user_id"}
+
+    async def save_sunny_proposal(
+        self,
+        proposal_id: str,
+        *,
+        owner_id: str,
+        plan: dict[str, Any],
+        requires_approval: bool = True,
+        applied: bool = False,
+        status: str = "pending",
+    ) -> dict[str, Any]:
+        now = datetime.now(UTC).isoformat()
+        row = {
+            "proposal_id": proposal_id,
+            "owner_id": owner_id,
+            "plan": _serialize_json_safe(plan),
+            "requires_approval": requires_approval,
+            "applied": applied,
+            "status": status,
+            "created_at": now,
+            "updated_at": now,
+        }
+        resp = await self._client.post(
+            f"{self._rest_url}/sunny_proposals",
+            json=row,
+            headers={
+                "Prefer": "resolution=merge-duplicates,return=representation",
+            },
+        )
+        resp.raise_for_status()
+        rows = resp.json()
+        return dict(rows[0]) if isinstance(rows, list) and rows else row
+
+    async def get_sunny_proposal(self, proposal_id: str) -> dict[str, Any] | None:
+        resp = await self._client.get(
+            f"{self._rest_url}/sunny_proposals",
+            params={"proposal_id": f"eq.{proposal_id}", "select": "*"},
+        )
+        resp.raise_for_status()
+        rows = resp.json()
+        return dict(rows[0]) if isinstance(rows, list) and rows else None
+
+    async def resolve_sunny_proposal(
+        self,
+        proposal_id: str,
+        *,
+        status: str,
+        applied: bool,
+    ) -> dict[str, Any] | None:
+        resp = await self._client.patch(
+            f"{self._rest_url}/sunny_proposals",
+            params={"proposal_id": f"eq.{proposal_id}"},
+            json={
+                "status": status,
+                "applied": applied,
+                "updated_at": datetime.now(UTC).isoformat(),
+            },
+            headers={"Prefer": "return=representation"},
+        )
+        resp.raise_for_status()
+        rows = resp.json()
+        return dict(rows[0]) if isinstance(rows, list) and rows else None

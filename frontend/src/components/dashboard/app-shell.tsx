@@ -4,6 +4,7 @@ import Link from 'next/link'
 import { useState } from 'react'
 import {
   Activity,
+  ArrowRight,
   Brain,
   CalendarDays,
   LayoutGrid,
@@ -12,15 +13,18 @@ import {
   LogOut,
   Menu,
   MessageCircle,
+  SlidersHorizontal,
   Users,
   X,
   type LucideIcon,
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { MokiLogo } from '@/components/moki-logo'
-import { agents } from '@/lib/moki-data'
+import { computeYourDaySummary } from '@/workflow/analytics'
 import { MokiProvider, useMoki, type View } from './moki-store'
 import { NotificationBell } from './notification-bell'
+import { OnboardingFlow } from './onboarding-flow'
+import { ProfilePreferencesModal } from './profile-preferences-modal'
 import { OverviewView } from './views/overview-view'
 import { ChatView } from './views/chat-view'
 import { TasksView } from './views/tasks-view'
@@ -81,48 +85,97 @@ function NavList({ onNavigate }: { onNavigate?: () => void }) {
   )
 }
 
-function SidebarFooter() {
-  const { authUser, signOut, workspaceUser, thinking, activities } = useMoki()
-  const displayName = authUser?.name || workspaceUser
-  const displaySub = authUser?.email || 'Moki Workspace'
+function SidebarFooter({ onNavigate }: { onNavigate?: () => void }) {
+  const {
+    authUser,
+    signOut,
+    workspaceUser,
+    workspaceError,
+    workspaceLoading,
+    tasks,
+    profile,
+    setView,
+    setProfileModalOpen,
+  } = useMoki()
+  const displayName = profile?.display_name || authUser?.name || workspaceUser
+  const displaySub = profile?.primary_focus
+    ? `${profile.primary_focus.charAt(0).toUpperCase() + profile.primary_focus.slice(1)} focus`
+    : authUser?.email || 'Moki Workspace'
   const initial = (displayName.trim()[0] || 'M').toUpperCase()
-  const statusCopy =
-    thinking !== null
-      ? thinking.length > 0
-        ? `${thinking.map((id) => agents.find((a) => a.id === id)?.nickname ?? id).join(' & ')} working now.`
-        : 'Moki is planning & reviewing.'
-      : activities.length > 0
-        ? `${activities.length} real action${activities.length === 1 ? '' : 's'} logged this session.`
-        : 'All four agents are ready.'
+  const summary = computeYourDaySummary(tasks, new Date(), workspaceError, workspaceLoading)
 
   return (
     <div className="mt-auto space-y-4">
       <div className="rounded-3xl bg-plum p-4 text-ivory">
-        <p className="font-rounded text-xs uppercase tracking-widest text-butter">Crew status</p>
-        <div className="mt-3 flex -space-x-2">
-          {agents.map((a) => {
-            const Icon = a.icon
-            const active = Boolean(thinking?.includes(a.id))
-            return (
-              <span
-                key={a.id}
-                title={active ? `${a.nickname} is active` : `${a.nickname} is ready`}
-                className={cn(
-                  'flex size-9 items-center justify-center rounded-full text-plum ring-2 transition-transform duration-200',
-                  a.bg,
-                  active ? 'scale-110 ring-butter' : 'ring-plum',
-                )}
-              >
-                <Icon className="size-4" aria-hidden="true" />
-              </span>
-            )
-          })}
+        <div className="flex items-center justify-between gap-2">
+          <p className="font-rounded text-xs uppercase tracking-widest text-butter">Your Day</p>
+          {summary.state === 'ready' && (
+            <span className="rounded-full bg-white/10 px-2 py-0.5 font-rounded text-[11px] font-semibold text-butter">
+              {summary.progressPercent}%
+            </span>
+          )}
         </div>
-        <p className="mt-3 text-sm text-ivory/80">{statusCopy}</p>
+
+        {summary.state === 'loading' && (
+          <p className="mt-2.5 text-sm text-ivory/80">Loading today&apos;s tasks...</p>
+        )}
+
+        {summary.state === 'unavailable' && (
+          <p className="mt-2.5 text-sm text-ivory/80">
+            Workspace metrics unavailable. Reconnect to view live progress.
+          </p>
+        )}
+
+        {summary.state === 'empty' && (
+          <p className="mt-2.5 text-sm text-ivory/80">
+            No tasks scheduled yet. Add one in My Tasks or Ask Moki.
+          </p>
+        )}
+
+        {summary.state === 'ready' && (
+          <div className="mt-2.5 space-y-2.5">
+            <div className="flex items-baseline justify-between text-xs text-ivory/85">
+              <span>{summary.remainingToday} remaining</span>
+              <span>{summary.completedToday} done today</span>
+            </div>
+            <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/15">
+              <div
+                className="h-full rounded-full bg-mint transition-all duration-300"
+                style={{ width: `${summary.progressPercent}%` }}
+              />
+            </div>
+            {summary.nextDeadlineTitle && (
+              <p className="truncate text-xs text-ivory/75" title={summary.nextDeadlineTitle}>
+                Next: <span className="font-medium text-ivory">{summary.nextDeadlineTitle}</span>
+                {summary.nextDeadlineDue ? ` (${summary.nextDeadlineDue})` : ''}
+              </p>
+            )}
+          </div>
+        )}
+
+        <button
+          type="button"
+          onClick={() => {
+            setView('activity')
+            onNavigate?.()
+          }}
+          className="mt-3 inline-flex items-center gap-1.5 font-rounded text-xs font-medium text-butter transition-opacity hover:opacity-85"
+        >
+          Open Activity
+          <ArrowRight className="size-3.5" aria-hidden="true" />
+        </button>
       </div>
 
       <div className="flex items-center justify-between gap-2 px-1">
-        <div className="flex min-w-0 items-center gap-3">
+        <button
+          type="button"
+          onClick={() => {
+            setProfileModalOpen(true)
+            onNavigate?.()
+          }}
+          title="Edit profile & agent preferences"
+          className="flex min-w-0 flex-1 items-center gap-3 rounded-2xl p-1 text-left transition-colors hover:bg-white/70"
+        >
           {authUser?.avatar ? (
             // eslint-disable-next-line @next/next/no-img-element
             <img
@@ -139,28 +192,43 @@ function SidebarFooter() {
             <p className="truncate text-sm font-semibold text-plum">{displayName}</p>
             <p className="truncate font-rounded text-xs text-plum-soft">{displaySub}</p>
           </div>
-        </div>
+        </button>
 
-        {authUser ? (
+        <div className="flex shrink-0 items-center gap-1">
           <button
             type="button"
-            onClick={() => void signOut()}
-            title="Sign out"
-            aria-label="Sign out"
-            className="inline-flex size-8 shrink-0 items-center justify-center rounded-full text-plum-soft transition-colors hover:bg-white hover:text-plum"
+            onClick={() => {
+              setProfileModalOpen(true)
+              onNavigate?.()
+            }}
+            title="Profile & crew preferences"
+            aria-label="Profile and crew preferences"
+            className="inline-flex size-8 items-center justify-center rounded-full text-plum-soft transition-colors hover:bg-white hover:text-plum"
           >
-            <LogOut className="size-4" />
+            <SlidersHorizontal className="size-4" />
           </button>
-        ) : (
-          <Link
-            href="/login"
-            title="Sign in"
-            aria-label="Sign in"
-            className="inline-flex size-8 shrink-0 items-center justify-center rounded-full text-plum-soft transition-colors hover:bg-white hover:text-plum"
-          >
-            <LogIn className="size-4" />
-          </Link>
-        )}
+
+          {authUser ? (
+            <button
+              type="button"
+              onClick={() => void signOut()}
+              title="Sign out"
+              aria-label="Sign out"
+              className="inline-flex size-8 items-center justify-center rounded-full text-plum-soft transition-colors hover:bg-white hover:text-plum"
+            >
+              <LogOut className="size-4" />
+            </button>
+          ) : (
+            <Link
+              href="/login"
+              title="Sign in"
+              aria-label="Sign in"
+              className="inline-flex size-8 items-center justify-center rounded-full text-plum-soft transition-colors hover:bg-white hover:text-plum"
+            >
+              <LogIn className="size-4" />
+            </Link>
+          )}
+        </div>
       </div>
     </div>
   )
@@ -241,7 +309,7 @@ function Shell() {
             <nav aria-label="Dashboard mobile">
               <NavList onNavigate={() => setMobileOpen(false)} />
             </nav>
-            <SidebarFooter />
+            <SidebarFooter onNavigate={() => setMobileOpen(false)} />
           </div>
         </div>
       )}
@@ -252,10 +320,12 @@ function Shell() {
         </div>
         <main className="min-w-0 flex-1 px-4 pb-16 pt-6 sm:px-6 lg:px-10 lg:pt-4">
           <div className="mx-auto max-w-6xl">
+            <OnboardingFlow />
             <CurrentView />
           </div>
         </main>
       </div>
+      <ProfilePreferencesModal />
     </div>
   )
 }

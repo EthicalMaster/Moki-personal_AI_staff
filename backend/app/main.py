@@ -15,6 +15,7 @@ from app.agents.echo import EchoAgent
 from app.agents.scout import ScoutAgent
 from app.api.agents import router as agents_router
 from app.api.notifications import router as notifications_router
+from app.api.profile import router as profile_router
 from app.api.runner import RunRunner, SyntheticDemoRunner
 from app.api.runs import router as runs_router
 from app.api.sunny import router as sunny_router
@@ -22,6 +23,7 @@ from app.api.workspace import router as workspace_router
 from app.api.schemas import ErrorDetail, ErrorResponse
 from app.config import Settings
 from app.orchestration import MokiRunRunner
+from app.orchestration.onboarding import OnboardingEngine
 from app.orchestration.sunny_runner import SunnyRunner
 from app.services.ai_provider import AIProviderService
 from app.services.notifications import NotificationService
@@ -30,14 +32,16 @@ from app.security import (
     TokenVerifier,
     build_token_verifier,
 )
-from app.storage.interfaces import NotificationStore, RunStore
+from app.storage.interfaces import NotificationStore, ProfileStore, RunStore, TaskRepository
 from app.storage.tasks import InMemoryTaskRepository
 from app.storage.memory import InMemoryRunStore
 from app.storage.notifications import (
     InMemoryNotificationStore,
     SupabaseNotificationStore,
 )
+from app.storage.profiles import InMemoryProfileStore, SupabaseProfileStore
 from app.storage.supabase import SupabaseRunStore
+from app.storage.workspace_supabase import SupabaseTaskRepository
 
 logger = logging.getLogger(__name__)
 
@@ -129,6 +133,32 @@ def _build_notification_store(settings: Settings) -> NotificationStore:
     )
 
 
+def _build_profile_store(settings: Settings) -> ProfileStore:
+    if settings.storage_backend == "memory":
+        return InMemoryProfileStore()
+    if not settings.supabase_url or settings.supabase_secret_key is None:
+        raise ValueError(
+            "SUPABASE_URL and SUPABASE_SECRET_KEY must be configured when STORAGE_BACKEND=supabase."
+        )
+    return SupabaseProfileStore(
+        supabase_url=settings.supabase_url,
+        supabase_secret_key=settings.supabase_secret_key.get_secret_value(),
+    )
+
+
+def _build_task_repository(settings: Settings) -> TaskRepository:
+    if settings.storage_backend == "memory":
+        return InMemoryTaskRepository()
+    if not settings.supabase_url or settings.supabase_secret_key is None:
+        raise ValueError(
+            "SUPABASE_URL and SUPABASE_SECRET_KEY must be configured when STORAGE_BACKEND=supabase."
+        )
+    return SupabaseTaskRepository(
+        supabase_url=settings.supabase_url,
+        supabase_secret_key=settings.supabase_secret_key.get_secret_value(),
+    )
+
+
 def create_app(
     settings: Settings | None = None,
     *,
@@ -136,6 +166,8 @@ def create_app(
     runner: RunRunner | None = None,
     verifier: TokenVerifier | None = None,
     notification_store: NotificationStore | None = None,
+    profile_store: ProfileStore | None = None,
+    task_repository: TaskRepository | None = None,
 ) -> FastAPI:
     """Build and configure the FastAPI application instance."""
 
@@ -147,18 +179,32 @@ def create_app(
         resolved_notification_store = InMemoryNotificationStore()
     else:
         resolved_notification_store = _build_notification_store(resolved_settings)
+
+    if profile_store is not None:
+        resolved_profile_store = profile_store
+    elif isinstance(store, InMemoryRunStore):
+        resolved_profile_store = InMemoryProfileStore()
+    else:
+        resolved_profile_store = _build_profile_store(resolved_settings)
+
     resolved_notification_service = NotificationService(
         notification_store=resolved_notification_store,
         run_store=resolved_store,
     )
 
-    # One shared repository for Pip and Sunny.
-    resolved_task_repository = InMemoryTaskRepository()
+    # One shared repository for Pip, Sunny, and workspace APIs.
+    if task_repository is not None:
+        resolved_task_repository = task_repository
+    elif isinstance(store, InMemoryRunStore):
+        resolved_task_repository = InMemoryTaskRepository()
+    else:
+        resolved_task_repository = _build_task_repository(resolved_settings)
 
-    # Initialize Sunny with the shared repository and notification callback.
+    # Initialize Sunny with the shared repository, profile store, and notification callback.
     resolved_sunny_runner = SunnyRunner(
         task_repository=resolved_task_repository,
         notification_callback=resolved_notification_service.notify,
+        profile_store=resolved_profile_store,
     )
 
     resolved_ai_provider = AIProviderService(
@@ -167,6 +213,11 @@ def create_app(
         groq_model=resolved_settings.groq_model,
         gemini_model=resolved_settings.gemini_model,
         timeout_seconds=resolved_settings.ai_timeout_seconds,
+    )
+
+    resolved_onboarding_engine = OnboardingEngine(
+        profile_store=resolved_profile_store,
+        ai_provider=resolved_ai_provider,
     )
 
     resolved_scout_agent = ScoutAgent(
@@ -198,6 +249,7 @@ def create_app(
             scout_agent=resolved_scout_agent,
             echo_agent=resolved_echo_agent,
             sunny_runner=resolved_sunny_runner,
+            profile_store=resolved_profile_store,
             max_specialist_retries=resolved_settings.max_specialist_retries,
             step_timeout_seconds=resolved_settings.orchestration_step_timeout_seconds,
             notification_callback=resolved_notification_service.notify,
@@ -219,6 +271,14 @@ def create_app(
             yield
         finally:
             await resolved_runner.shutdown()
+            for candidate in (
+                resolved_store,
+                resolved_notification_store,
+                resolved_profile_store,
+                resolved_task_repository,
+            ):
+                if hasattr(candidate, "aclose"):
+                    await candidate.aclose()
 
     app = FastAPI(
         title="MOKI Backend",
@@ -230,6 +290,8 @@ def create_app(
     app.state.store = resolved_store
     app.state.notification_store = resolved_notification_store
     app.state.notification_service = resolved_notification_service
+    app.state.profile_store = resolved_profile_store
+    app.state.onboarding_engine = resolved_onboarding_engine
     app.state.task_repository = resolved_task_repository
     app.state.runner = resolved_runner
     app.state.sunny_runner = resolved_sunny_runner
@@ -341,5 +403,6 @@ def create_app(
     app.include_router(agents_router)
     app.include_router(workspace_router)
     app.include_router(notifications_router)
+    app.include_router(profile_router)
 
     return app

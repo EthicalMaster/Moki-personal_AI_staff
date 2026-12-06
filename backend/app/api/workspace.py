@@ -13,7 +13,7 @@ from app.agents.scheduling import TaskScheduler
 from app.api.deps import get_current_principal
 from app.security import Principal
 from app.services.notifications import NotificationService
-from app.storage.tasks import InMemoryTaskRepository
+from app.storage.interfaces import TaskRepository
 
 router = APIRouter(tags=["workspace"])
 
@@ -83,7 +83,7 @@ class CreateMemoryRequest(BaseModel):
         return cleaned
 
 
-def get_task_repository(request: Request) -> InMemoryTaskRepository:
+def get_task_repository(request: Request) -> TaskRepository:
     return request.app.state.task_repository
 
 
@@ -113,7 +113,7 @@ def _normalize_priority(raw: str | None, deadline: str | None) -> str:
 @router.get("/workspace/state")
 async def get_workspace_state(
     principal: Principal = Depends(get_current_principal),
-    repo: InMemoryTaskRepository = Depends(get_task_repository),
+    repo: TaskRepository = Depends(get_task_repository),
 ) -> dict[str, Any]:
     """Return all live tasks, routines, memories, and crew activity for the caller."""
     tasks = await repo.list_for_user(principal.user_id)
@@ -133,7 +133,7 @@ async def get_workspace_state(
 async def create_task(
     payload: CreateTaskRequest,
     principal: Principal = Depends(get_current_principal),
-    repo: InMemoryTaskRepository = Depends(get_task_repository),
+    repo: TaskRepository = Depends(get_task_repository),
     notifier: NotificationService | None = Depends(get_notification_service),
 ) -> dict[str, Any]:
     """Create a task in the shared backend repository used by Pip and Sunny."""
@@ -177,13 +177,16 @@ async def update_task(
     task_id: str,
     payload: UpdateTaskRequest,
     principal: Principal = Depends(get_current_principal),
-    repo: InMemoryTaskRepository = Depends(get_task_repository),
+    repo: TaskRepository = Depends(get_task_repository),
     notifier: NotificationService | None = Depends(get_notification_service),
 ) -> dict[str, Any]:
     """Update a task's completion status or title."""
     updates: dict[str, Any] = {"id": task_id}
     if payload.status is not None:
         updates["status"] = payload.status
+        updates["completed_at"] = (
+            datetime.now(UTC).isoformat() if payload.status == "completed" else None
+        )
     if payload.title is not None:
         updates["title"] = payload.title.strip()
 
@@ -224,7 +227,7 @@ async def update_task(
 async def delete_task(
     task_id: str,
     principal: Principal = Depends(get_current_principal),
-    repo: InMemoryTaskRepository = Depends(get_task_repository),
+    repo: TaskRepository = Depends(get_task_repository),
 ) -> dict[str, Any]:
     """Delete a task from the shared backend repository."""
     deleted = await repo.delete_for_user(principal.user_id, task_id)
@@ -240,7 +243,7 @@ async def delete_task(
 async def create_routine(
     payload: CreateRoutineRequest,
     principal: Principal = Depends(get_current_principal),
-    repo: InMemoryTaskRepository = Depends(get_task_repository),
+    repo: TaskRepository = Depends(get_task_repository),
 ) -> dict[str, Any]:
     """Add a protected routine block for Sunny's weekly planner."""
     routine = {
@@ -263,7 +266,7 @@ async def create_routine(
 async def delete_routine(
     routine_id: str,
     principal: Principal = Depends(get_current_principal),
-    repo: InMemoryTaskRepository = Depends(get_task_repository),
+    repo: TaskRepository = Depends(get_task_repository),
 ) -> dict[str, Any]:
     """Delete a protected routine block."""
     deleted = await repo.delete_routine_for_user(principal.user_id, routine_id)
@@ -279,7 +282,7 @@ async def delete_routine(
 async def create_memory(
     payload: CreateMemoryRequest,
     principal: Principal = Depends(get_current_principal),
-    repo: InMemoryTaskRepository = Depends(get_task_repository),
+    repo: TaskRepository = Depends(get_task_repository),
 ) -> dict[str, Any]:
     """Save a user preference or context memory."""
     memory = await repo.add_memory_for_user(
@@ -293,7 +296,7 @@ async def create_memory(
 async def delete_memory(
     memory_id: str,
     principal: Principal = Depends(get_current_principal),
-    repo: InMemoryTaskRepository = Depends(get_task_repository),
+    repo: TaskRepository = Depends(get_task_repository),
 ) -> dict[str, Any]:
     """Forget a saved memory."""
     deleted = await repo.delete_memory_for_user(principal.user_id, memory_id)

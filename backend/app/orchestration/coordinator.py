@@ -28,7 +28,7 @@ from app.services.ai_provider import (
     AIProviderNotConfiguredError,
     AIProviderService,
 )
-from app.storage.interfaces import ApprovalConflictError, RunStore
+from app.storage.interfaces import ApprovalConflictError, ProfileStore, RunStore
 
 logger = logging.getLogger(__name__)
 
@@ -166,6 +166,7 @@ class MokiCoordinator:
         pip_executor: PipExecutor | None = None,
         sunny_runner: SunnyRunner | None = None,
         task_repository: Any | None = None,
+        profile_store: ProfileStore | None = None,
         max_retries: int = 2,
         step_timeout_seconds: float = 45.0,
         notification_callback: Callable[..., Awaitable[None]] | None = None,
@@ -177,6 +178,7 @@ class MokiCoordinator:
         self._pip_executor = pip_executor
         self._sunny = sunny_runner
         self._tasks = task_repository
+        self._profiles = profile_store
         self._max_retries = max(0, max_retries)
         self._step_timeout = step_timeout_seconds
         self._notify = notification_callback
@@ -200,20 +202,31 @@ class MokiCoordinator:
         await self._store.append_event(run_id, event_type, data)  # type: ignore[arg-type]
 
     async def _build_workspace_snapshot(self, user_id: str) -> dict[str, Any]:
-        if self._tasks is None:
-            return {"pending_tasks_count": 0, "routines_count": 0, "memories": []}
-        tasks = await self._tasks.list_for_user(user_id)
+        tasks = await self._tasks.list_for_user(user_id) if self._tasks is not None else []
         pending = [t for t in tasks if t.get("status") != "completed"]
         routines = (
             await self._tasks.list_routines_for_user(user_id)
-            if hasattr(self._tasks, "list_routines_for_user")
+            if self._tasks is not None and hasattr(self._tasks, "list_routines_for_user")
             else []
         )
         memories = (
             await self._tasks.list_memories_for_user(user_id)
-            if hasattr(self._tasks, "list_memories_for_user")
+            if self._tasks is not None and hasattr(self._tasks, "list_memories_for_user")
             else []
         )
+        profile_context: dict[str, Any] = {}
+        agent_prefs: dict[str, Any] = {}
+        if self._profiles is not None:
+            profile = await self._profiles.get_profile(user_id)
+            if profile is not None:
+                profile_context = {
+                    "primary_focus": profile.primary_focus,
+                    "role_or_context": profile.role_or_context,
+                    "main_goals": profile.agent_preferences.moki.main_goals,
+                    "interaction_style": profile.agent_preferences.moki.interaction_style,
+                    "proactive_suggestions": profile.agent_preferences.moki.proactive_suggestions,
+                }
+                agent_prefs = profile.agent_preferences.model_dump()
         return {
             "pending_tasks_count": len(pending),
             "pending_task_titles": [t.get("title", "") for t in pending[:8]],
@@ -222,6 +235,8 @@ class MokiCoordinator:
                 {"category": m.get("category"), "text": m.get("text")}
                 for m in memories[:10]
             ],
+            "user_profile": profile_context,
+            "agent_preferences": agent_prefs,
         }
 
     async def _create_validated_plan(
@@ -359,8 +374,13 @@ class MokiCoordinator:
             query = instruction
             if revision_feedback:
                 query = f"{instruction} (Focus on: {'; '.join(revision_feedback)})"
+            scout_prefs = (
+                relevant_context.get("agent_preferences", {}).get("scout")
+                if isinstance(relevant_context.get("agent_preferences"), dict)
+                else None
+            )
             report = await asyncio.wait_for(
-                self._scout.research(query),
+                self._scout.research(query, preferences=scout_prefs),
                 timeout=self._step_timeout,
             )
             sources = [
@@ -396,8 +416,13 @@ class MokiCoordinator:
                     "Moki's revision instructions (address every item):\n- "
                     + "\n- ".join(revision_feedback)
                 )
+            echo_prefs = (
+                relevant_context.get("agent_preferences", {}).get("echo")
+                if isinstance(relevant_context.get("agent_preferences"), dict)
+                else None
+            )
             written = await asyncio.wait_for(
-                self._echo.write("\n\n".join(prompt_parts)),
+                self._echo.write("\n\n".join(prompt_parts), preferences=echo_prefs),
                 timeout=self._step_timeout,
             )
             return SpecialistResult(
@@ -496,6 +521,7 @@ class MokiCoordinator:
         task: PlannedTask,
         upstream_records: dict[str, SpecialistTaskRecord],
         workspace_memories: list[dict[str, Any]],
+        agent_preferences: dict[str, Any] | None = None,
     ) -> SpecialistTaskRecord:
         upstream_outputs = {
             dep_id: {
@@ -524,6 +550,7 @@ class MokiCoordinator:
             relevant_context={
                 "upstream_outputs": upstream_outputs,
                 "workspace_memories": workspace_memories,
+                "agent_preferences": agent_preferences or {},
             },
             dependencies=list(task.depends_on),
             attempt_number=1,
@@ -1087,6 +1114,7 @@ class MokiCoordinator:
                             dep: records[dep] for dep in task.depends_on if dep in records
                         },
                         workspace_memories=memories,
+                        agent_preferences=workspace_snapshot.get("agent_preferences"),
                     )
                     for task in runnable_batch
                 ],

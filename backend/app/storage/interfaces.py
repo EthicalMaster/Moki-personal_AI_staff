@@ -85,6 +85,183 @@ class NotificationStore(Protocol):
         """Delete a notification owned by ``user_id``."""
 
 
+PrimaryFocus = Literal["studies", "professional", "personal", "multiple"]
+OnboardingStatus = Literal["not_started", "in_progress", "completed", "skipped"]
+
+
+class ScoutPreferences(BaseModel):
+    research_interests: list[str] = Field(default_factory=list)
+    research_depth: Literal["concise", "balanced", "deep"] = "balanced"
+    source_quality: Literal[
+        "broad", "authoritative_only", "academic_and_official"
+    ] = "authoritative_only"
+
+
+class SunnyPreferences(BaseModel):
+    work_start: str = "06:00"
+    work_end: str = "22:30"
+    schedule_style: Literal["balanced", "deep_work_blocks", "light_buffers"] = "balanced"
+    protected_routine_notes: list[str] = Field(default_factory=list)
+
+
+class PipPreferences(BaseModel):
+    task_categories: list[str] = Field(default_factory=list)
+    priority_bias: Literal["deadline_driven", "balanced", "impact_first"] = "balanced"
+    reminder_style: Literal["standard", "early_warnings", "minimal"] = "standard"
+
+
+class EchoPreferences(BaseModel):
+    tone: Literal["warm", "professional", "casual", "executive"] = "warm"
+    response_length: Literal["concise", "balanced", "detailed"] = "balanced"
+    formality: Literal["casual", "neutral", "formal"] = "neutral"
+
+
+class MokiPreferences(BaseModel):
+    main_goals: list[str] = Field(default_factory=list)
+    responsibilities: list[str] = Field(default_factory=list)
+    interaction_style: Literal["concise", "conversational", "structured"] = "conversational"
+    proactive_suggestions: bool = False
+
+
+class AgentPreferences(BaseModel):
+    moki: MokiPreferences = Field(default_factory=MokiPreferences)
+    scout: ScoutPreferences = Field(default_factory=ScoutPreferences)
+    sunny: SunnyPreferences = Field(default_factory=SunnyPreferences)
+    pip: PipPreferences = Field(default_factory=PipPreferences)
+    echo: EchoPreferences = Field(default_factory=EchoPreferences)
+
+
+class IntegrationPermissions(BaseModel):
+    proactive_suggestions_approved: bool = False
+    academic_calendar_interest: bool = False
+    gmail_notifications_interest: bool = False
+    google_calendar_interest: bool = False
+    external_data_access_active: bool = False
+
+
+class OnboardingAnswerRecord(BaseModel):
+    question_id: str
+    answer: Any
+    interpreted_summary: str | None = None
+    applied_actions: list[str] = Field(default_factory=list)
+    answered_at: datetime
+
+
+class OnboardingState(BaseModel):
+    current_question_id: str | None = "focus"
+    answered_questions: list[str] = Field(default_factory=list)
+    skipped_questions: list[str] = Field(default_factory=list)
+    history_stack: list[str] = Field(default_factory=list)
+    answers: dict[str, OnboardingAnswerRecord] = Field(default_factory=dict)
+    last_actions: list[str] = Field(default_factory=list)
+
+
+class UserProfileRecord(BaseModel):
+    """Persistent user-owned profile, onboarding state, and specialist preferences."""
+
+    user_id: str
+    display_name: str | None = None
+    primary_focus: PrimaryFocus | None = None
+    role_or_context: str | None = None
+    onboarding_status: OnboardingStatus = "not_started"
+    onboarding_state: OnboardingState = Field(default_factory=OnboardingState)
+    agent_preferences: AgentPreferences = Field(default_factory=AgentPreferences)
+    integration_permissions: IntegrationPermissions = Field(
+        default_factory=IntegrationPermissions
+    )
+    created_at: datetime
+    updated_at: datetime
+    completed_at: datetime | None = None
+
+
+class ProfileStore(Protocol):
+    """Persistence contract for user profiles and adaptive onboarding state."""
+
+    async def get_profile(self, user_id: str) -> UserProfileRecord | None:
+        """Fetch profile for ``user_id``, or None if not created yet."""
+
+    async def get_or_create_profile(self, user_id: str) -> UserProfileRecord:
+        """Fetch existing profile for ``user_id`` or create a fresh default profile."""
+
+    async def save_profile(self, profile: UserProfileRecord) -> UserProfileRecord:
+        """Persist updated profile scoped strictly to ``profile.user_id``."""
+
+
+class TaskRepository(Protocol):
+    """Persistence contract for user workspace tasks, routines, memories, activities, and Sunny proposals."""
+
+    async def list_for_user(self, user_id: str) -> list[dict[str, Any]]: ...
+
+    async def add_for_user(self, user_id: str, task: dict[str, Any]) -> None: ...
+
+    async def update_tasks_for_user(
+        self,
+        user_id: str,
+        updates: list[dict[str, Any]],
+    ) -> None: ...
+
+    async def delete_for_user(self, user_id: str, task_id: str) -> bool: ...
+
+    async def list_routines_for_user(self, user_id: str) -> list[dict[str, Any]]: ...
+
+    async def add_routine_for_user(
+        self,
+        user_id: str,
+        routine: dict[str, Any],
+    ) -> None: ...
+
+    async def delete_routine_for_user(
+        self,
+        user_id: str,
+        routine_id: str,
+    ) -> bool: ...
+
+    async def list_memories_for_user(self, user_id: str) -> list[dict[str, Any]]: ...
+
+    async def add_memory_for_user(
+        self,
+        user_id: str,
+        memory: dict[str, Any],
+    ) -> dict[str, Any]: ...
+
+    async def delete_memory_for_user(
+        self,
+        user_id: str,
+        memory_id: str,
+    ) -> bool: ...
+
+    async def list_activities_for_user(self, user_id: str) -> list[dict[str, Any]]: ...
+
+    async def add_activity_for_user(
+        self,
+        user_id: str,
+        *,
+        agent: str,
+        text: str,
+    ) -> dict[str, Any]: ...
+
+    async def save_sunny_proposal(
+        self,
+        proposal_id: str,
+        *,
+        owner_id: str,
+        plan: dict[str, Any],
+        requires_approval: bool = True,
+        applied: bool = False,
+        status: str = "pending",
+    ) -> dict[str, Any]: ...
+
+    async def get_sunny_proposal(self, proposal_id: str) -> dict[str, Any] | None: ...
+
+    async def resolve_sunny_proposal(
+        self,
+        proposal_id: str,
+        *,
+        status: str,
+        applied: bool,
+    ) -> dict[str, Any] | None: ...
+
+
 class RunNotFoundError(LookupError):
     """Raised when an operation targets a non-existent run_id."""
 
@@ -134,6 +311,9 @@ class RunStore(Protocol):
 
     async def get_run(self, run_id: str) -> RunRecord | None:
         """Fetch a run by ID, or None if not found."""
+
+    async def list_runs(self, owner_id: str, *, limit: int = 20) -> list[RunRecord]:
+        """Return recent runs owned by ``owner_id`` ordered newest first."""
 
     async def update_run_status(
         self,

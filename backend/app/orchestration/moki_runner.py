@@ -18,7 +18,7 @@ from app.orchestration.contracts import SpecialistResult
 from app.orchestration.coordinator import MokiCoordinator
 from app.orchestration.sunny_runner import SunnyRunner
 from app.services.ai_provider import AIProviderService
-from app.storage.interfaces import ApprovalConflictError, RunStore
+from app.storage.interfaces import ApprovalConflictError, ProfileStore, RunStore
 from app.storage.tasks import InMemoryTaskRepository
 
 logger = logging.getLogger(__name__)
@@ -138,6 +138,7 @@ class MokiRunRunner:
         scout_agent: ScoutAgent | None = None,
         echo_agent: EchoAgent | None = None,
         sunny_runner: SunnyRunner | None = None,
+        profile_store: ProfileStore | None = None,
         max_specialist_retries: int = 2,
         notification_callback: Callable[..., Awaitable[None]] | None = None,
         enable_orchestration: bool | None = None,
@@ -180,6 +181,7 @@ class MokiRunRunner:
                 pip_executor=self._execute_pip_for_orchestration,
                 sunny_runner=self._sunny_runner,
                 task_repository=self._tasks,
+                profile_store=profile_store,
                 max_retries=max_specialist_retries,
                 step_timeout_seconds=step_timeout_seconds,
                 notification_callback=self._notify,

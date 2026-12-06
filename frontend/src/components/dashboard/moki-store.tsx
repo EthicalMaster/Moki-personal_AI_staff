@@ -23,11 +23,20 @@ import {
   deleteWorkspaceTask,
   executeAgent,
   fetchNotifications,
+  fetchOnboardingState,
+  fetchProfile,
+  fetchRecentRuns,
   fetchWorkspaceState,
   markAllNotificationsRead,
   markNotificationRead,
+  onboardingBack,
+  onboardingRestart,
+  onboardingResume,
+  onboardingSkip,
   replyToRun,
   streamRunEvents,
+  submitOnboardingAnswer,
+  updateProfile,
   updateWorkspaceTask,
   WorkflowApiError,
   WorkflowConfigError,
@@ -42,9 +51,13 @@ import type {
   BackendTask,
   MemoryCategory,
   NotificationItem,
+  OnboardingStepResponse,
   RunEvent,
   RunStatus,
+  RunSummaryRecord,
   SunnyWeeklyPlanResponse,
+  UpdateProfileRequest,
+  UserProfileRecord,
 } from '@/workflow/types'
 
 export type View = 'overview' | 'chat' | 'tasks' | 'schedule' | 'agents' | 'memory' | 'activity'
@@ -114,6 +127,26 @@ type MokiState = {
   cancelActiveRun: (runId: string) => Promise<void>
   submitApproval: (messageId: string, decision: ApprovalDecision) => void
   clearChat: () => void
+  chatHistoryLoading: boolean
+  loadChatHistory: () => Promise<void>
+  profile: UserProfileRecord | null
+  profileLoading: boolean
+  profileError: string | null
+  onboardingStep: OnboardingStepResponse | null
+  onboardingLoading: boolean
+  onboardingSubmitting: boolean
+  onboardingError: string | null
+  onboardingDismissedBanner: boolean
+  dismissOnboardingBanner: () => void
+  profileModalOpen: boolean
+  setProfileModalOpen: (open: boolean) => void
+  refreshProfile: () => Promise<void>
+  saveProfileUpdates: (payload: UpdateProfileRequest) => Promise<UserProfileRecord | null>
+  answerOnboarding: (answer: unknown, questionId?: string | null) => Promise<OnboardingStepResponse | null>
+  goBackOnboarding: () => Promise<void>
+  skipOnboarding: (skipAll?: boolean) => Promise<void>
+  restartOnboarding: () => Promise<void>
+  resumeOnboarding: () => Promise<void>
 }
 
 const MokiContext = createContext<MokiState | null>(null)
@@ -226,6 +259,7 @@ function mapBackendTask(t: BackendTask): Task {
     end: t.end ?? null,
     durationMinutes: t.duration_minutes ?? null,
     deadline: t.deadline ?? null,
+    completedAt: t.completed_at ?? null,
     taskType: t.task_type ?? (hasWindow ? 'fixed' : 'flexible'),
   }
 }
@@ -459,6 +493,58 @@ export function applyEventToMessage(message: ChatMessage, event: RunEvent): Chat
   }
 }
 
+export function hydrateRunsToMessages(runs: RunSummaryRecord[]): {
+  messages: ChatMessage[]
+  pendingClarification: { runId: string; mokiMsgId: string; lastEventId: number } | null
+} {
+  const chronological = [...runs].reverse()
+  const hydrated: ChatMessage[] = []
+  let pendingClarification: { runId: string; mokiMsgId: string; lastEventId: number } | null = null
+
+  for (const run of chronological) {
+    hydrated.push({
+      id: `hist-user-${run.run_id}`,
+      role: 'user',
+      text: run.message,
+    })
+
+    const mokiMsgId = `hist-moki-${run.run_id}`
+    let msg: ChatMessage = {
+      id: mokiMsgId,
+      role: 'moki',
+      text: run.status === 'queued' ? 'Understanding your request…' : '',
+      runId: run.run_id,
+      runStatus: run.status,
+      approvalDecision: run.approval_decision ?? undefined,
+      events: [],
+    }
+
+    const sortedEvents = [...(run.events ?? [])].sort((a, b) => a.seq - b.seq)
+    for (const evt of sortedEvents) {
+      msg = applyEventToMessage(msg, evt)
+    }
+
+    msg = {
+      ...msg,
+      runStatus: run.status,
+      approvalDecision: run.approval_decision ?? msg.approvalDecision,
+    }
+
+    const lastEvt = sortedEvents[sortedEvents.length - 1]
+    if (run.status === 'awaiting_approval' && lastEvt?.type === 'needs_clarification') {
+      pendingClarification = {
+        runId: run.run_id,
+        mokiMsgId,
+        lastEventId: lastEvt.seq,
+      }
+    }
+
+    hydrated.push(msg)
+  }
+
+  return { messages: hydrated, pendingClarification }
+}
+
 export function MokiProvider({ children }: { children: React.ReactNode }) {
   const [view, setViewState] = useState<View>('overview')
   const [authUser, setAuthUser] = useState<AuthUser | null>(null)
@@ -478,6 +564,16 @@ export function MokiProvider({ children }: { children: React.ReactNode }) {
   const [notificationsError, setNotificationsError] = useState<string | null>(null)
   const [messages, setMessages] = useState<ChatMessage[]>([])
   const [thinking, setThinking] = useState<AgentId[] | null>(null)
+  const [chatHistoryLoading, setChatHistoryLoading] = useState<boolean>(false)
+  const [profile, setProfile] = useState<UserProfileRecord | null>(null)
+  const [profileLoading, setProfileLoading] = useState<boolean>(true)
+  const [profileError, setProfileError] = useState<string | null>(null)
+  const [onboardingStep, setOnboardingStep] = useState<OnboardingStepResponse | null>(null)
+  const [onboardingLoading, setOnboardingLoading] = useState<boolean>(true)
+  const [onboardingSubmitting, setOnboardingSubmitting] = useState<boolean>(false)
+  const [onboardingError, setOnboardingError] = useState<string | null>(null)
+  const [onboardingDismissedBanner, setOnboardingDismissedBanner] = useState<boolean>(false)
+  const [profileModalOpen, setProfileModalOpen] = useState<boolean>(false)
 
   const idRef = useRef(0)
   const messagesRef = useRef<ChatMessage[]>([])
@@ -523,6 +619,148 @@ export function MokiProvider({ children }: { children: React.ReactNode }) {
     }
   }, [])
 
+  const refreshProfile = useCallback(async () => {
+    try {
+      const [profileData, stepData] = await Promise.all([
+        fetchProfile(),
+        fetchOnboardingState(),
+      ])
+      setProfile(profileData)
+      setOnboardingStep(stepData)
+      setProfileError(null)
+      setOnboardingError(null)
+    } catch (err) {
+      const msg = formatWorkflowError(err)
+      setProfileError(msg)
+      setOnboardingError(msg)
+    } finally {
+      setProfileLoading(false)
+      setOnboardingLoading(false)
+    }
+  }, [])
+
+  const dismissOnboardingBanner = useCallback(() => {
+    setOnboardingDismissedBanner(true)
+  }, [])
+
+  const saveProfileUpdates = useCallback(
+    async (payload: UpdateProfileRequest): Promise<UserProfileRecord | null> => {
+      try {
+        const updated = await updateProfile(payload)
+        setProfile(updated)
+        setProfileError(null)
+        await refreshWorkspace()
+        return updated
+      } catch (err) {
+        setProfileError(formatWorkflowError(err))
+        return null
+      }
+    },
+    [refreshWorkspace],
+  )
+
+  const answerOnboarding = useCallback(
+    async (answer: unknown, questionId?: string | null): Promise<OnboardingStepResponse | null> => {
+      setOnboardingSubmitting(true)
+      setOnboardingError(null)
+      try {
+        const res = await submitOnboardingAnswer({
+          question_id: questionId ?? onboardingStep?.current_question?.question_id ?? null,
+          answer,
+        })
+        setOnboardingStep(res)
+        setProfile(res.profile)
+        setOnboardingDismissedBanner(false)
+        await refreshWorkspace()
+        return res
+      } catch (err) {
+        setOnboardingError(formatWorkflowError(err))
+        return null
+      } finally {
+        setOnboardingSubmitting(false)
+      }
+    },
+    [onboardingStep?.current_question?.question_id, refreshWorkspace],
+  )
+
+  const goBackOnboarding = useCallback(async () => {
+    setOnboardingSubmitting(true)
+    setOnboardingError(null)
+    try {
+      const res = await onboardingBack()
+      setOnboardingStep(res)
+      setProfile(res.profile)
+    } catch (err) {
+      setOnboardingError(formatWorkflowError(err))
+    } finally {
+      setOnboardingSubmitting(false)
+    }
+  }, [])
+
+  const skipOnboarding = useCallback(async (skipAll = false) => {
+    setOnboardingSubmitting(true)
+    setOnboardingError(null)
+    try {
+      const res = await onboardingSkip(skipAll)
+      setOnboardingStep(res)
+      setProfile(res.profile)
+      if (!skipAll) {
+        await refreshWorkspace()
+      }
+    } catch (err) {
+      setOnboardingError(formatWorkflowError(err))
+    } finally {
+      setOnboardingSubmitting(false)
+    }
+  }, [refreshWorkspace])
+
+  const restartOnboarding = useCallback(async () => {
+    setOnboardingSubmitting(true)
+    setOnboardingError(null)
+    try {
+      const res = await onboardingRestart()
+      setOnboardingStep(res)
+      setProfile(res.profile)
+      setOnboardingDismissedBanner(false)
+      setProfileModalOpen(false)
+    } catch (err) {
+      setOnboardingError(formatWorkflowError(err))
+    } finally {
+      setOnboardingSubmitting(false)
+    }
+  }, [])
+
+  const resumeOnboarding = useCallback(async () => {
+    setOnboardingSubmitting(true)
+    setOnboardingError(null)
+    try {
+      const res = await onboardingResume()
+      setOnboardingStep(res)
+      setProfile(res.profile)
+      setOnboardingDismissedBanner(false)
+    } catch (err) {
+      setOnboardingError(formatWorkflowError(err))
+    } finally {
+      setOnboardingSubmitting(false)
+    }
+  }, [])
+
+  const loadChatHistory = useCallback(async () => {
+    setChatHistoryLoading(true)
+    try {
+      const data = await fetchRecentRuns({ limit: 12, includeEvents: true })
+      const restored = hydrateRunsToMessages(data.runs ?? [])
+      setMessages((prev) => (prev.length === 0 ? restored.messages : prev))
+      if (restored.pendingClarification && !pendingClarificationRef.current) {
+        pendingClarificationRef.current = restored.pendingClarification
+      }
+    } catch {
+      // Non-fatal if backend history endpoint unavailable in local older process.
+    } finally {
+      setChatHistoryLoading(false)
+    }
+  }, [])
+
   useEffect(() => {
     let active = true
     const unsub = subscribeAuth((user) => {
@@ -535,6 +773,8 @@ export function MokiProvider({ children }: { children: React.ReactNode }) {
       setAuthLoading(false)
       void refreshWorkspace()
       void refreshNotifications()
+      void refreshProfile()
+      void loadChatHistory()
     })
 
     const onFocus = () => {
@@ -558,11 +798,15 @@ export function MokiProvider({ children }: { children: React.ReactNode }) {
       activeStreamRef.current = null
       inFlightRef.current = false
     }
-  }, [refreshWorkspace, refreshNotifications])
+  }, [refreshWorkspace, refreshNotifications, refreshProfile, loadChatHistory])
 
   const signOut = useCallback(async () => {
     await signOutAuth()
     setAuthUser(null)
+    setProfile(null)
+    setOnboardingStep(null)
+    setMessages([])
+    pendingClarificationRef.current = null
   }, [])
 
   const setView = useCallback((v: View) => {
@@ -1223,6 +1467,26 @@ export function MokiProvider({ children }: { children: React.ReactNode }) {
       cancelActiveRun,
       submitApproval,
       clearChat,
+      chatHistoryLoading,
+      loadChatHistory,
+      profile,
+      profileLoading,
+      profileError,
+      onboardingStep,
+      onboardingLoading,
+      onboardingSubmitting,
+      onboardingError,
+      onboardingDismissedBanner,
+      dismissOnboardingBanner,
+      profileModalOpen,
+      setProfileModalOpen,
+      refreshProfile,
+      saveProfileUpdates,
+      answerOnboarding,
+      goBackOnboarding,
+      skipOnboarding,
+      restartOnboarding,
+      resumeOnboarding,
     }),
     [
       view,
@@ -1263,6 +1527,25 @@ export function MokiProvider({ children }: { children: React.ReactNode }) {
       cancelActiveRun,
       submitApproval,
       clearChat,
+      chatHistoryLoading,
+      loadChatHistory,
+      profile,
+      profileLoading,
+      profileError,
+      onboardingStep,
+      onboardingLoading,
+      onboardingSubmitting,
+      onboardingError,
+      onboardingDismissedBanner,
+      dismissOnboardingBanner,
+      profileModalOpen,
+      refreshProfile,
+      saveProfileUpdates,
+      answerOnboarding,
+      goBackOnboarding,
+      skipOnboarding,
+      restartOnboarding,
+      resumeOnboarding,
     ],
   )
 

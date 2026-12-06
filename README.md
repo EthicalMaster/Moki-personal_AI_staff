@@ -107,13 +107,15 @@ The current frontend includes:
 - Public landing page (`/`)
 - Integrated login & sign-up page (`/login`) supporting Email/Password, Google Sign-In / Supabase Auth, and Local Dev Workspace mode
 - MOKI dashboard (`/app`):
-  - Overview
-  - Ask Moki natural-language chat with Markdown rendering, separate source cards, and a collapsible real-time execution timeline
+  - **Adaptive conversational onboarding** guided by the animated 3D clay `MokiCompanion` (one question at a time with branching paths, quick-select chips, Back/Skip/Resume, and live specialist tuning)
+  - **Profile & Crew Preferences modal** to edit user context, per-agent preferences (`Moki`, `Scout`, `Echo`, `Pip`, `Sunny`), and integration readiness flags
+  - Overview with personalized crew greeting proposals and live progress
+  - Ask Moki natural-language chat with Markdown rendering, separate source cards, persistent run history across reloads, and a collapsible real-time execution timeline
   - Notification bell & popover synced to authenticated backend `/notifications` APIs
-  - Task management view
-  - Schedule view & Sunny weekly-plan approval flow
-  - Agent workspace, Memory view, and Activity view
+  - Task management view (`My Tasks`), Schedule view (`My Schedule` & Sunny weekly-plan approval flow), Agent workspace (`My Agents`), and Memory view
+  - Compact sidebar **Your Day** card & redesigned **Activity & Overview** analytics dashboard (live counts, priority/schedule mix, 7-day completions, deadlines, approvals, and crew log)
 - Responsive desktop & mobile navigation with `prefers-reduced-motion` support
+- Unified clay Moki branding across navbar/sidebar marks, favicons, and `OpenGraph` metadata
 
 ---
 
@@ -127,7 +129,7 @@ The current frontend includes:
 | Backend | Python 3.12+, FastAPI |
 | Validation | Pydantic |
 | AI & search integrations | Groq (primary), Gemini (fallback), Tavily (Scout live web search) |
-| Authentication and database | Supabase Auth (`SupabaseTokenVerifier`) & PostgreSQL (`runs`, `run_events`, `notifications`) |
+| Authentication and database | Supabase Auth (`SupabaseTokenVerifier`) & PostgreSQL (`runs`, `run_events`, `notifications`, `user_profiles`, `workspace_tasks`, `workspace_routines`, `workspace_memories`, `workspace_activities`, `sunny_proposals`) |
 | Workflow communication | HTTP APIs, Server-Sent Events |
 | Version control | Git and GitHub |
 | Frontend deployment target | Vercel |
@@ -182,13 +184,15 @@ The stack may evolve as the project moves from its initial implementation to a m
 The FastAPI backend exposes authenticated, owner-scoped endpoints:
 
 - `POST /runs` — Create a Moki orchestration run (`MokiRunRunner` / `MokiCoordinator`).
+- `GET /runs` & `GET /runs/{id}` — List recent caller-owned runs and reload ordered conversation history.
 - `GET /runs/{id}/events` — Stream ordered workflow events over SSE (with `Last-Event-ID` replay).
 - `POST /runs/{id}/reply` — Submit a clarification reply to a paused run.
 - `POST /runs/{id}/approval` — Approve or reject a pending Pip or Sunny proposal idempotently.
 - `POST /runs/{id}/cancel` — Cancel an active run.
 - `POST /agents/execute` — Direct specialist execution for `/scout` and `/echo`.
 - `POST /sunny/weekly-plan` & `POST /sunny/weekly-plan/{id}/approval` — Weekly plan proposals and approvals.
-- `GET /workspace/state`, `/tasks`, `/routines`, `/memories` — Workspace CRUD endpoints.
+- `GET /workspace/state`, `/tasks`, `/routines`, `/memories` — Persistent workspace CRUD endpoints.
+- `GET` / `PATCH /profile` & `GET /onboarding/state`, `POST /onboarding/{answer,back,skip,restart,resume}` — User profile, adaptive onboarding, and specialist preference APIs.
 - `GET /notifications`, `GET /notifications/unread-count`, `POST /notifications/{id}/read`, `POST /notifications/read-all`, `DELETE /notifications/{id}` — Persistent user-scoped notifications.
 - `GET /health` — Check backend health.
 
@@ -196,7 +200,7 @@ The SSE event protocol supports:
 - Orchestration lifecycle: `request_understood`, `execution_plan_created`, `delegation_started`, `specialist_started`, `specialist_completed`, `specialist_failed`, `review_started`, `review_passed`, `revision_requested`, `final_response_ready`, `notification_created`, `run_cancelled`
 - Scheduling & approvals: `change_understood`, `conflict_found`, `proposal_ready`, `plan_saved`, `needs_clarification`, `run_failed`
 
-**Storage note:** `runs`, `run_events`, and `notifications` persist in Supabase PostgreSQL when `STORAGE_BACKEND=supabase` (migrations `0001_runs_and_events.sql` and `0002_events_and_notifications.sql`). Workspace tasks, routines, memories, and in-flight proposal/clarification maps currently use `InMemoryTaskRepository` / process memory.
+**Storage note:** When `STORAGE_BACKEND=supabase`, runs, events, notifications, user profiles/onboarding, workspace tasks/routines/memories/activities, and Sunny weekly proposals persist in Supabase PostgreSQL (migrations `0001`–`0004`). `STORAGE_BACKEND=memory` keeps fast process-local repositories for `local` development and automated tests.
 
 ---
 
@@ -311,7 +315,7 @@ The backend reads configuration from `backend/.env`. Never commit actual credent
 Start the FastAPI development server:
 
 ```powershell
-uvicorn app.main:app --reload
+uvicorn --factory app.main:create_app --host 127.0.0.1 --port 8000 --reload
 ```
 
 Backend address:
@@ -364,6 +368,8 @@ Keep credentials outside the repository.
 Run the SQL migrations in `supabase/migrations/` in order via the Supabase SQL Editor:
 1. `supabase/migrations/0001_runs_and_events.sql`
 2. `supabase/migrations/0002_events_and_notifications.sql`
+3. `supabase/migrations/0003_user_profiles_and_onboarding.sql`
+4. `supabase/migrations/0004_workspace_entities.sql`
 
 Use the backend configuration source for the exact accepted values and security restrictions.
 
@@ -420,17 +426,25 @@ MOKI is actively evolving. The following roadmap separates the product vision fr
 - [x] Central Moki orchestration with DAG planning and bounded specialist review loops
 - [x] Live specialist-agent execution (Scout, Echo, Pip, Sunny)
 - [x] Unified user experience (Markdown rendering, execution timeline, and real-time notifications)
+- [x] Adaptive conversational onboarding & animated 3D clay Moki companion (`MokiCompanion`)
+- [x] Sidebar **Your Day** card & Activity analytics dashboard
 
 ### Authentication and data
 - [x] Supabase authentication & `/login` UI
 - [x] Google Sign-In integration support
-- [ ] Persistent user-specific workspace task/memory storage
+- [x] Persistent user-specific profile & onboarding preferences (`0003` migration)
+- [x] Persistent user-specific workspace task/routine/memory/activity/proposal storage (`0004` migration & `SupabaseTaskRepository`)
+- [x] Persistent `Ask Moki` run/chat history reload (`GET /runs`)
 - [x] Secure backend token verification (`SupabaseTokenVerifier`)
 - [x] Persistent run, SSE event, and notification storage (`0001` & `0002` migrations)
 
+### Engagement & customization (planned next)
+- [ ] Focus Arena (replacing `Activity` with Focus timer sessions, daily streaks, XP, Moki Coins & Coin Spin milestones)
+- [ ] Top-left Moki mascot wave & **Customize Your Moki** wardrobe, accessories, themes, and referrals
+
 ### Productivity integrations
-- [ ] Google Calendar integration
-- [ ] Gmail integration
+- [ ] Google Calendar OAuth integration & sync
+- [ ] Gmail OAuth notification reading & triage
 - [ ] Email and notice understanding
 - [ ] Cancellation and postponement detection
 - [ ] Automatic task reprioritization
@@ -465,6 +479,12 @@ The project emphasizes collaborative development, modular architecture, clear Gi
 The current repository contains the initial frontend workspace, backend workflow infrastructure and scheduling-specialist foundation. Authentication, full orchestration, external integrations, persistent data and production deployment are being developed and integrated.
 
 The long-term vision is a personal AI workforce that does more than respond to prompts: it helps users understand, organize and coordinate their everyday work.
+
+---
+
+## License
+
+Licensed under the **Apache License, Version 2.0**. See [`LICENSE`](LICENSE) for details.
 
 ---
 

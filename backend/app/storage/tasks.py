@@ -3,9 +3,19 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from typing import Any
 from uuid import uuid4
+
+
+def _serialize_json_safe(value: Any) -> Any:
+    if isinstance(value, (datetime, date)):
+        return value.isoformat()
+    if isinstance(value, dict):
+        return {k: _serialize_json_safe(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_serialize_json_safe(item) for item in value]
+    return value
 
 
 class InMemoryTaskRepository:
@@ -16,6 +26,7 @@ class InMemoryTaskRepository:
         self._routines: dict[str, list[dict[str, Any]]] = {}
         self._memories: dict[str, list[dict[str, Any]]] = {}
         self._activities: dict[str, list[dict[str, Any]]] = {}
+        self._sunny_proposals: dict[str, dict[str, Any]] = {}
         self._lock = asyncio.Lock()
 
     async def list_for_user(self, user_id: str) -> list[dict[str, Any]]:
@@ -131,3 +142,45 @@ class InMemoryTaskRepository:
             if len(entries) > 100:
                 del entries[100:]
             return dict(entry)
+
+    async def save_sunny_proposal(
+        self,
+        proposal_id: str,
+        *,
+        owner_id: str,
+        plan: dict[str, Any],
+        requires_approval: bool = True,
+        applied: bool = False,
+        status: str = "pending",
+    ) -> dict[str, Any]:
+        record = {
+            "proposal_id": proposal_id,
+            "owner_id": owner_id,
+            "plan": _serialize_json_safe(plan),
+            "requires_approval": requires_approval,
+            "applied": applied,
+            "status": status,
+        }
+        async with self._lock:
+            self._sunny_proposals[proposal_id] = record
+            return dict(record)
+
+    async def get_sunny_proposal(self, proposal_id: str) -> dict[str, Any] | None:
+        async with self._lock:
+            rec = self._sunny_proposals.get(proposal_id)
+            return dict(rec) if rec is not None else None
+
+    async def resolve_sunny_proposal(
+        self,
+        proposal_id: str,
+        *,
+        status: str,
+        applied: bool,
+    ) -> dict[str, Any] | None:
+        async with self._lock:
+            rec = self._sunny_proposals.get(proposal_id)
+            if rec is None:
+                return None
+            rec["status"] = status
+            rec["applied"] = applied
+            return dict(rec)

@@ -72,7 +72,12 @@ class ScoutAgent:
             kwargs["transport"] = self._transport
         return httpx.AsyncClient(**kwargs)
 
-    async def research(self, query: str) -> ScoutReport:
+    async def research(
+        self,
+        query: str,
+        *,
+        preferences: dict[str, Any] | None = None,
+    ) -> ScoutReport:
         """Search the web for ``query`` via Tavily and return a grounded report."""
         cleaned_query = query.strip()
         if not cleaned_query:
@@ -175,6 +180,7 @@ class ScoutAgent:
             query=cleaned_query,
             tavily_answer=cleaned_tavily_answer,
             sources=sources,
+            preferences=preferences,
         )
         return ScoutReport(answer=synthesized, sources=sources)
 
@@ -184,6 +190,7 @@ class ScoutAgent:
         query: str,
         tavily_answer: str,
         sources: list[ScoutSource],
+        preferences: dict[str, Any] | None = None,
     ) -> str:
         """Build a concise report strictly grounded in retrieved Tavily results."""
         if self._ai_provider is not None and self._ai_provider.is_configured() and sources:
@@ -191,6 +198,18 @@ class ScoutAgent:
                 {"title": s.title, "url": s.url, "content": s.content}
                 for s in sources
             ]
+            pref_lines: list[str] = []
+            if preferences:
+                depth = preferences.get("research_depth")
+                quality = preferences.get("source_quality")
+                interests = preferences.get("research_interests")
+                if depth:
+                    pref_lines.append(f"Preferred depth: {depth}.")
+                if quality:
+                    pref_lines.append(f"Source preference: {quality}.")
+                if isinstance(interests, list) and interests:
+                    pref_lines.append(f"User domain context: {', '.join(str(x) for x in interests[:5])}.")
+            pref_guidance = ("\n" + " ".join(pref_lines)) if pref_lines else ""
             system_prompt = (
                 "You are Scout, a careful research assistant. "
                 "Write a concise, factual research report using ONLY the provided Tavily search results. "
@@ -202,6 +221,7 @@ class ScoutAgent:
                 "- <concise bullet point citing source title>\n\n"
                 "Sources\n"
                 "- <Title> (<URL>): <brief relevant extracted detail>"
+                + pref_guidance
             )
             user_prompt = (
                 f"Question: {query}\n"

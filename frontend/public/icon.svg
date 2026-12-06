@@ -1,26 +1,33 @@
-<svg width="180" height="180" viewBox="0 0 180 180" fill="none" xmlns="http://www.w3.org/2000/svg">
-  <style>
-    @media (prefers-color-scheme: light) {
-      .background { fill: black; }
-      .foreground { fill: white; }
-    }
-    @media (prefers-color-scheme: dark) {
-      .background { fill: white; }
-      .foreground { fill: black; }
-    }
-  </style>
-  <g clip-path="url(#clip0_7960_43945)">
-    <rect class="background" width="180" height="180" rx="37" />
-    <g style="transform: scale(95%); transform-origin: center">
-      <path class="foreground"
-        d="M101.141 53H136.632C151.023 53 162.689 64.6662 162.689 79.0573V112.904H148.112V79.0573C148.112 78.7105 148.098 78.3662 148.072 78.0251L112.581 112.898C112.701 112.902 112.821 112.904 112.941 112.904H148.112V126.672H112.941C98.5504 126.672 86.5638 114.891 86.5638 100.5V66.7434H101.141V100.5C101.141 101.15 101.191 101.792 101.289 102.422L137.56 66.7816C137.255 66.7563 136.945 66.7434 136.632 66.7434H101.141V53Z" />
-      <path class="foreground"
-        d="M65.2926 124.136L14 66.7372H34.6355L64.7495 100.436V66.7372H80.1365V118.47C80.1365 126.278 70.4953 129.958 65.2926 124.136Z" />
-    </g>
-  </g>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
   <defs>
-    <clipPath id="clip0_7960_43945">
-      <rect width="180" height="180" fill="white" />
-    </clipPath>
+    <radialGradient id="moki-clay-bg" cx="38%" cy="30%" r="72%">
+      <stop offset="0%" stop-color="#E7DFFF" />
+      <stop offset="55%" stop-color="#C8B4F6" />
+      <stop offset="100%" stop-color="#A88FE8" />
+    </radialGradient>
+    <linearGradient id="moki-sprout-grad" x1="20" y1="8" x2="44" y2="20" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFF1BA" />
+      <stop offset="100%" stop-color="#EAC667" />
+    </linearGradient>
   </defs>
+  <rect x="2" y="2" width="60" height="60" rx="18" fill="#FFF9F2" stroke="#ECE4EF" stroke-width="2" />
+  <!-- Twin butter-yellow sprout leaves -->
+  <path d="M32 20V14" stroke="#E5C061" stroke-width="3" stroke-linecap="round" />
+  <path d="M32 15C28 11 21 9 19 13C20 17 26 19 32 16Z" fill="url(#moki-sprout-grad)" stroke="#C69F42" stroke-width="1.2" stroke-linejoin="round" />
+  <path d="M32 15C36 11 43 9 45 13C44 17 38 19 32 16Z" fill="url(#moki-sprout-grad)" stroke="#C69F42" stroke-width="1.2" stroke-linejoin="round" />
+  <!-- Smooth clay-shaded pear body -->
+  <path
+    d="M32 19C20.5 19 14 29 14 40C14 49 20.5 54 32 54C43.5 54 50 49 50 40C50 29 43.5 19 32 19Z"
+    fill="url(#moki-clay-bg)"
+  />
+  <!-- Glossy eyes with white catchlights -->
+  <circle cx="26" cy="34" r="2.7" fill="#30243D" />
+  <circle cx="25.1" cy="33" r="0.9" fill="#FFF9F2" />
+  <circle cx="38" cy="34" r="2.7" fill="#30243D" />
+  <circle cx="37.1" cy="33" r="0.9" fill="#FFF9F2" />
+  <!-- Calm smile -->
+  <path d="M28.5 37.5C30.3 39.8 33.7 39.8 35.5 37.5" stroke="#534066" stroke-width="2.1" stroke-linecap="round" />
+  <!-- Hint of mini clipboard -->
+  <rect x="40" y="38" width="9" height="12" rx="2" transform="rotate(-10 40 38)" fill="#E6BE94" stroke="#B6875C" stroke-width="1" />
+  <rect x="41.4" y="40" width="6.2" height="8" rx="1" transform="rotate(-10 41.4 40)" fill="#FFF9F2" />
 </svg>

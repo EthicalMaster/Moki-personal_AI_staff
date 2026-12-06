@@ -15,7 +15,7 @@ from app.api.schemas import (
 )
 from app.config import Settings
 from app.security import Principal
-from app.storage.tasks import InMemoryTaskRepository
+from app.storage.interfaces import ProfileStore, TaskRepository
 
 router = APIRouter(prefix="/agents", tags=["agents"])
 
@@ -30,9 +30,14 @@ def get_echo_agent(request: Request) -> EchoAgent:
     return request.app.state.echo_agent
 
 
-def get_task_repository(request: Request) -> InMemoryTaskRepository:
-    """Return shared InMemoryTaskRepository stored on application state."""
+def get_task_repository(request: Request) -> TaskRepository:
+    """Return shared TaskRepository stored on application state."""
     return request.app.state.task_repository
+
+
+def get_profile_store(request: Request) -> ProfileStore | None:
+    """Return ProfileStore stored on application state if available."""
+    return getattr(request.app.state, "profile_store", None)
 
 
 @router.post(
@@ -52,7 +57,8 @@ async def execute_agent(
     settings: Settings = Depends(get_settings),
     scout_agent: ScoutAgent = Depends(get_scout_agent),
     echo_agent: EchoAgent = Depends(get_echo_agent),
-    task_repository: InMemoryTaskRepository = Depends(get_task_repository),
+    task_repository: TaskRepository = Depends(get_task_repository),
+    profile_store: ProfileStore | None = Depends(get_profile_store),
 ) -> AgentExecuteResponse:
     """Execute a direct specialist request for Scout or Echo."""
     if len(payload.message) > settings.max_message_length:
@@ -61,9 +67,20 @@ async def execute_agent(
             detail=f"message exceeds maximum length of {settings.max_message_length} characters.",
         )
 
+    profile = (
+        await profile_store.get_profile(principal.user_id)
+        if profile_store is not None
+        else None
+    )
+
     try:
         if payload.agent == "scout":
-            report = await scout_agent.research(payload.message)
+            scout_prefs = (
+                profile.agent_preferences.scout.model_dump()
+                if profile is not None
+                else None
+            )
+            report = await scout_agent.research(payload.message, preferences=scout_prefs)
             await task_repository.add_activity_for_user(
                 principal.user_id,
                 agent="research",
@@ -78,7 +95,12 @@ async def execute_agent(
                 ],
             )
 
-        answer = await echo_agent.write(payload.message)
+        echo_prefs = (
+            profile.agent_preferences.echo.model_dump()
+            if profile is not None
+            else None
+        )
+        answer = await echo_agent.write(payload.message, preferences=echo_prefs)
         await task_repository.add_activity_for_user(
             principal.user_id,
             agent="communication",

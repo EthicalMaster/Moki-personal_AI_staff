@@ -77,6 +77,17 @@ class InMemoryRunStore:
             record = self._runs.get(run_id)
             return record.model_copy() if record is not None else None
 
+    async def list_runs(self, owner_id: str, *, limit: int = 20) -> list[RunRecord]:
+        bounded = max(1, min(limit, 100))
+        async with self._lock:
+            owned = [
+                rec.model_copy()
+                for rec in self._runs.values()
+                if rec.owner_id == owner_id
+            ]
+        owned.sort(key=lambda r: r.created_at, reverse=True)
+        return owned[:bounded]
+
     async def update_run_status(
         self,
         run_id: str,

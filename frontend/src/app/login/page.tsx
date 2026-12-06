@@ -4,6 +4,7 @@ import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { useEffect, useRef, useState } from 'react'
 import { ArrowRight, CheckCircle2, LogOut, ShieldCheck, Sparkles } from 'lucide-react'
+import { MokiCompanion } from '@/components/moki-companion'
 import { MokiLogo } from '@/components/moki-logo'
 import {
   getGoogleClientId,
@@ -227,15 +228,22 @@ export default function LoginPage() {
           ) : (
             <>
               <div className="mb-6">
-                <span className="inline-flex items-center gap-1.5 rounded-full bg-lavender/60 px-3 py-1 font-rounded text-xs font-medium text-plum">
-                  <Sparkles className="size-3.5" aria-hidden="true" />
-                  {supabaseReady
-                    ? 'Supabase Auth Connected'
-                    : localDevReady
-                      ? 'Local Dev Auth Mode'
-                      : 'Authentication Setup Needed'}
-                </span>
-                <h1 className="mt-3 font-serif text-3xl font-medium tracking-tight text-plum">
+                <div className="mb-3 flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 rounded-full bg-lavender/60 px-3 py-1 font-rounded text-xs font-medium text-plum">
+                    <Sparkles className="size-3.5" aria-hidden="true" />
+                    {supabaseReady
+                      ? 'Supabase Auth Connected'
+                      : localDevReady
+                        ? 'Local Dev Auth Mode'
+                        : 'Authentication Setup Needed'}
+                  </span>
+                  <MokiCompanion
+                    expression={submitting ? 'thinking' : error ? 'oops' : 'idle'}
+                    size="sm"
+                    className="-my-4 scale-75"
+                  />
+                </div>
+                <h1 className="font-serif text-3xl font-medium tracking-tight text-plum">
                   Welcome back to Moki
                 </h1>
                 <p className="mt-1.5 text-sm text-plum-soft">

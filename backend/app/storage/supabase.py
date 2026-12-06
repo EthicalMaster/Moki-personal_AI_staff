@@ -144,6 +144,23 @@ class SupabaseRunStore:
         rows = response.json()
         return RunRecord.model_validate(rows[0])
 
+    async def list_runs(self, owner_id: str, *, limit: int = 20) -> list[RunRecord]:
+        bounded = max(1, min(limit, 100))
+        response = await self._client.get(
+            f"{self._rest_url}/runs",
+            params={
+                "owner_id": f"eq.{owner_id}",
+                "select": "*",
+                "order": "created_at.desc",
+                "limit": str(bounded),
+            },
+        )
+        response.raise_for_status()
+        rows = response.json()
+        if not isinstance(rows, list):
+            return []
+        return [RunRecord.model_validate(row) for row in rows]
+
     async def get_run(self, run_id: str) -> RunRecord | None:
         response = await self._client.get(
             f"{self._rest_url}/runs",
@@ -160,6 +177,23 @@ class SupabaseRunStore:
             return None
 
         return RunRecord.model_validate(rows[0])
+
+    async def list_runs(self, owner_id: str, *, limit: int = 20) -> list[RunRecord]:
+        bounded = max(1, min(limit, 100))
+        response = await self._client.get(
+            f"{self._rest_url}/runs",
+            params={
+                "owner_id": f"eq.{owner_id}",
+                "select": "*",
+                "order": "created_at.desc",
+                "limit": str(bounded),
+            },
+        )
+        response.raise_for_status()
+        rows = response.json()
+        if not isinstance(rows, list):
+            return []
+        return [RunRecord.model_validate(row) for row in rows]
 
     async def update_run_status(
         self,
@@ -203,6 +237,23 @@ class SupabaseRunStore:
             raise RunNotFoundError(f"Run {run_id!r} not found.")
 
         return RunRecord.model_validate(rows[0])
+
+    async def list_runs(self, owner_id: str, *, limit: int = 20) -> list[RunRecord]:
+        bounded = max(1, min(limit, 100))
+        response = await self._client.get(
+            f"{self._rest_url}/runs",
+            params={
+                "owner_id": f"eq.{owner_id}",
+                "select": "*",
+                "order": "created_at.desc",
+                "limit": str(bounded),
+            },
+        )
+        response.raise_for_status()
+        rows = response.json()
+        if not isinstance(rows, list):
+            return []
+        return [RunRecord.model_validate(row) for row in rows]
 
     async def record_approval(
         self,

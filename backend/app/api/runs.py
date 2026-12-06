@@ -2,7 +2,7 @@
 
 from collections.abc import AsyncIterator
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, status
 from fastapi.responses import StreamingResponse
 
 from app.api.deps import get_current_principal, get_runner, get_settings, get_store
@@ -16,7 +16,11 @@ from app.api.schemas import (
     CreateRunResponse,
     ErrorResponse,
     ReplyRunRequest,
+    RunDetailResponse,
     RunEvent,
+    RunEventRecord,
+    RunListResponse,
+    RunSummaryItem,
 )
 from app.config import Settings
 from app.security import Principal
@@ -90,6 +94,96 @@ async def create_run(
         status=record.status,
         created_at=record.created_at,
     )
+
+
+@router.get(
+    "",
+    response_model=RunListResponse,
+    responses={401: {"model": ErrorResponse}},
+)
+async def list_runs(
+    limit: int = Query(default=15, ge=1, le=50),
+    include_events: bool = Query(default=False),
+    principal: Principal = Depends(get_current_principal),
+    store: RunStore = Depends(get_store),
+) -> RunListResponse:
+    """List recent runs owned by the authenticated principal (newest first)."""
+    records = await store.list_runs(principal.user_id, limit=limit)
+    items: list[RunSummaryItem] = []
+    for rec in records:
+        events_out: list[RunEventRecord] = []
+        if include_events:
+            raw_events = await store.list_events(rec.run_id, after_seq=0)
+            events_out = [
+                RunEventRecord(
+                    run_id=ev.run_id,
+                    seq=ev.seq,
+                    type=ev.type,
+                    data=ev.data,
+                )
+                for ev in raw_events
+            ]
+        items.append(
+            RunSummaryItem(
+                run_id=rec.run_id,
+                message=rec.message,
+                status=rec.status,
+                created_at=rec.created_at,
+                updated_at=rec.updated_at,
+                last_seq=rec.last_seq,
+                current_proposal_id=rec.current_proposal_id,
+                approved_proposal_id=rec.approved_proposal_id,
+                approval_decision=rec.approval_decision,
+                events=events_out,
+            )
+        )
+    return RunListResponse(runs=items)
+
+
+@router.get(
+    "/{run_id}",
+    response_model=RunDetailResponse,
+    responses={
+        401: {"model": ErrorResponse},
+        403: {"model": ErrorResponse},
+        404: {"model": ErrorResponse},
+    },
+)
+async def get_run_detail(
+    run_id: str,
+    principal: Principal = Depends(get_current_principal),
+    store: RunStore = Depends(get_store),
+) -> RunDetailResponse:
+    """Fetch a single run owned by the caller along with its persisted events."""
+    existing = await store.get_run(run_id)
+    if existing is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Run '{run_id}' was not found.",
+        )
+    if existing.owner_id != principal.user_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You do not have permission to access this run.",
+        )
+    raw_events = await store.list_events(run_id, after_seq=0)
+    events_out = [
+        RunEventRecord(run_id=ev.run_id, seq=ev.seq, type=ev.type, data=ev.data)
+        for ev in raw_events
+    ]
+    summary = RunSummaryItem(
+        run_id=existing.run_id,
+        message=existing.message,
+        status=existing.status,
+        created_at=existing.created_at,
+        updated_at=existing.updated_at,
+        last_seq=existing.last_seq,
+        current_proposal_id=existing.current_proposal_id,
+        approved_proposal_id=existing.approved_proposal_id,
+        approval_decision=existing.approval_decision,
+        events=events_out,
+    )
+    return RunDetailResponse(run=summary, events=events_out)
 
 @router.post(
     "/{run_id}/reply",
