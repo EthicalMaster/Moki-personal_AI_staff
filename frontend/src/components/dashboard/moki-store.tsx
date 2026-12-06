@@ -7,11 +7,17 @@ import {
   subscribeAuth,
   type AuthUser,
 } from '@/lib/auth'
+import { buildMokiCosmetics } from '@/components/moki-cosmetics'
+import type { MokiCustomisationSlots } from '@/components/moki-companion'
 import type { ActivityItem, AgentId, Memory, Priority, Routine, Task } from '@/lib/moki-data'
 import {
+  abandonFocusSession,
+  applyReferralCode,
   approveProposal,
   approveSunnyWeeklyPlan,
   cancelRun,
+  claimDailyTarget,
+  completeFocusSession,
   createRun,
   createSunnyWeeklyPlan,
   createWorkspaceMemory,
@@ -21,10 +27,12 @@ import {
   deleteWorkspaceMemory,
   deleteWorkspaceRoutine,
   deleteWorkspaceTask,
+  equipCosmetics,
   executeAgent,
   fetchNotifications,
   fetchOnboardingState,
   fetchProfile,
+  fetchProgressionState,
   fetchRecentRuns,
   fetchWorkspaceState,
   markAllNotificationsRead,
@@ -34,8 +42,12 @@ import {
   onboardingResume,
   onboardingSkip,
   replyToRun,
+  spinCoinWheel,
+  startFocusSession,
   streamRunEvents,
   submitOnboardingAnswer,
+  unlockCatalogItem,
+  unlockSageAgent,
   updateProfile,
   updateWorkspaceTask,
   WorkflowApiError,
@@ -52,9 +64,11 @@ import type {
   MemoryCategory,
   NotificationItem,
   OnboardingStepResponse,
+  ProgressionStateResponse,
   RunEvent,
   RunStatus,
   RunSummaryRecord,
+  SpinPrizeResponse,
   SunnyWeeklyPlanResponse,
   UpdateProfileRequest,
   UserProfileRecord,
@@ -147,6 +161,30 @@ type MokiState = {
   skipOnboarding: (skipAll?: boolean) => Promise<void>
   restartOnboarding: () => Promise<void>
   resumeOnboarding: () => Promise<void>
+  progressionState: ProgressionStateResponse | null
+  progressionLoading: boolean
+  progressionError: string | null
+  mokiStudioOpen: boolean
+  setMokiStudioOpen: (open: boolean) => void
+  openMokiStudioWithWave: () => void
+  previewTheme: string | null
+  setPreviewTheme: (theme: string | null) => void
+  mokiCosmetics: MokiCustomisationSlots
+  refreshProgression: () => Promise<void>
+  startFocus: (payload: { target_minutes: number; task_id?: string | null; task_title?: string | null }) => Promise<void>
+  completeFocus: (sessionId: string) => Promise<void>
+  abandonFocus: (sessionId: string) => Promise<void>
+  spinWheel: () => Promise<SpinPrizeResponse | null>
+  claimDailyTargetReward: () => Promise<number | null>
+  buyCatalogItem: (itemId: string) => Promise<boolean>
+  equipMokiItems: (payload: {
+    active_theme?: string
+    equipped_hat?: string | null
+    equipped_outfit?: string | null
+    equipped_accessory?: string | null
+  }) => Promise<boolean>
+  unlockSage: () => Promise<boolean>
+  submitReferralCode: (code: string) => Promise<boolean>
 }
 
 const MokiContext = createContext<MokiState | null>(null)
@@ -558,6 +596,11 @@ export function MokiProvider({ children }: { children: React.ReactNode }) {
   const [activities, setActivities] = useState<ActivityItem[]>([])
   const [weeklyPlan, setWeeklyPlan] = useState<SunnyWeeklyPlanResponse | null>(null)
   const [weeklyPlanLoading, setWeeklyPlanLoading] = useState<boolean>(false)
+  const [progressionState, setProgressionState] = useState<ProgressionStateResponse | null>(null)
+  const [progressionLoading, setProgressionLoading] = useState<boolean>(true)
+  const [progressionError, setProgressionError] = useState<string | null>(null)
+  const [mokiStudioOpen, setMokiStudioOpen] = useState<boolean>(false)
+  const [previewTheme, setPreviewTheme] = useState<string | null>(null)
   const [notifications, setNotifications] = useState<NotificationItem[]>([])
   const [unreadCount, setUnreadCount] = useState<number>(0)
   const [notificationsLoading, setNotificationsLoading] = useState<boolean>(true)
@@ -877,6 +920,195 @@ export function MokiProvider({ children }: { children: React.ReactNode }) {
     }
   }, [refreshNotifications])
 
+  const refreshProgression = useCallback(async () => {
+    try {
+      const state = await fetchProgressionState()
+      setProgressionState(state)
+      setProgressionError(null)
+    } catch (err) {
+      setProgressionError(formatWorkflowError(err))
+    } finally {
+      setProgressionLoading(false)
+    }
+  }, [])
+
+  const openMokiStudioWithWave = useCallback(() => {
+    setMokiStudioOpen(true)
+  }, [])
+
+  useEffect(() => {
+    if (!mokiStudioOpen) {
+      setPreviewTheme(null)
+    }
+  }, [mokiStudioOpen])
+
+  useEffect(() => {
+    if (typeof document === 'undefined') return
+    const theme = previewTheme || progressionState?.progression?.active_theme || 'classic'
+    if (theme === 'classic') {
+      document.documentElement.removeAttribute('data-moki-theme')
+    } else {
+      document.documentElement.setAttribute('data-moki-theme', theme)
+    }
+  }, [previewTheme, progressionState?.progression?.active_theme])
+
+  useEffect(() => {
+    if (!authLoading) {
+      void refreshProgression()
+    }
+  }, [authLoading, authUser?.id, refreshProgression])
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || authLoading || !authUser) return
+    const pendingRef = window.localStorage.getItem('moki_pending_referral_code')?.trim()
+    if (!pendingRef) return
+    window.localStorage.removeItem('moki_pending_referral_code')
+    void applyReferralCode(pendingRef)
+      .then(() => refreshProgression())
+      .catch(() => {
+        // Ignore invalid/already-applied referral codes silently on auto-apply.
+      })
+  }, [authLoading, authUser, refreshProgression])
+
+  const startFocus = useCallback(
+    async (payload: { target_minutes: number; task_id?: string | null; task_title?: string | null }) => {
+      try {
+        await startFocusSession(payload)
+        setProgressionError(null)
+        await refreshProgression()
+      } catch (err) {
+        setProgressionError(formatWorkflowError(err))
+      }
+    },
+    [refreshProgression],
+  )
+
+  const completeFocus = useCallback(
+    async (sessionId: string) => {
+      try {
+        await completeFocusSession(sessionId)
+        setProgressionError(null)
+        await Promise.all([refreshProgression(), refreshWorkspace(), refreshNotifications()])
+      } catch (err) {
+        setProgressionError(formatWorkflowError(err))
+      }
+    },
+    [refreshProgression, refreshWorkspace, refreshNotifications],
+  )
+
+  const abandonFocus = useCallback(
+    async (sessionId: string) => {
+      try {
+        await abandonFocusSession(sessionId)
+        setProgressionError(null)
+        await refreshProgression()
+      } catch (err) {
+        setProgressionError(formatWorkflowError(err))
+      }
+    },
+    [refreshProgression],
+  )
+
+  const spinWheel = useCallback(async (): Promise<SpinPrizeResponse | null> => {
+    try {
+      const res = await spinCoinWheel()
+      setProgressionError(null)
+      await Promise.all([refreshProgression(), refreshNotifications()])
+      return res
+    } catch (err) {
+      setProgressionError(formatWorkflowError(err))
+      return null
+    }
+  }, [refreshProgression, refreshNotifications])
+
+  const claimDailyTargetReward = useCallback(async (): Promise<number | null> => {
+    try {
+      const res = await claimDailyTarget()
+      setProgressionError(null)
+      await Promise.all([refreshProgression(), refreshNotifications()])
+      return res.reward_coins
+    } catch (err) {
+      setProgressionError(formatWorkflowError(err))
+      return null
+    }
+  }, [refreshProgression, refreshNotifications])
+
+  const buyCatalogItem = useCallback(
+    async (itemId: string): Promise<boolean> => {
+      try {
+        await unlockCatalogItem(itemId)
+        setProgressionError(null)
+        await Promise.all([refreshProgression(), refreshNotifications()])
+        return true
+      } catch (err) {
+        setProgressionError(formatWorkflowError(err))
+        return false
+      }
+    },
+    [refreshProgression, refreshNotifications],
+  )
+
+  const equipMokiItems = useCallback(
+    async (payload: {
+      active_theme?: string
+      equipped_hat?: string | null
+      equipped_outfit?: string | null
+      equipped_accessory?: string | null
+    }): Promise<boolean> => {
+      try {
+        await equipCosmetics(payload)
+        setProgressionError(null)
+        await refreshProgression()
+        return true
+      } catch (err) {
+        setProgressionError(formatWorkflowError(err))
+        return false
+      }
+    },
+    [refreshProgression],
+  )
+
+  const unlockSage = useCallback(async (): Promise<boolean> => {
+    try {
+      await unlockSageAgent()
+      setProgressionError(null)
+      await Promise.all([refreshProgression(), refreshNotifications()])
+      return true
+    } catch (err) {
+      setProgressionError(formatWorkflowError(err))
+      return false
+    }
+  }, [refreshProgression, refreshNotifications])
+
+  const submitReferralCode = useCallback(
+    async (code: string): Promise<boolean> => {
+      try {
+        await applyReferralCode(code)
+        setProgressionError(null)
+        await refreshProgression()
+        return true
+      } catch (err) {
+        setProgressionError(formatWorkflowError(err))
+        return false
+      }
+    },
+    [refreshProgression],
+  )
+
+  const mokiCosmetics = useMemo(
+    () =>
+      buildMokiCosmetics({
+        hat: progressionState?.progression?.equipped_hat,
+        outfit: progressionState?.progression?.equipped_outfit,
+        accessory: progressionState?.progression?.equipped_accessory,
+      }),
+    [
+      progressionState?.progression?.equipped_hat,
+      progressionState?.progression?.equipped_outfit,
+      progressionState?.progression?.equipped_accessory,
+    ],
+  )
+
   const toggleTask = useCallback(
     (id: string) => {
       const existing = tasks.find((t) => t.id === id)
@@ -884,13 +1116,13 @@ export function MokiProvider({ children }: { children: React.ReactNode }) {
       const nextStatus = existing.done ? 'pending' : 'completed'
       setTasks((prev) => prev.map((t) => (t.id === id ? { ...t, done: !t.done } : t)))
       void updateWorkspaceTask(id, { status: nextStatus })
-        .then(() => Promise.all([refreshWorkspace(), refreshNotifications()]))
+        .then(() => Promise.all([refreshWorkspace(), refreshNotifications(), refreshProgression()]))
         .catch((err) => {
           setWorkspaceError(formatWorkflowError(err))
           void refreshWorkspace()
         })
     },
-    [tasks, refreshWorkspace, refreshNotifications],
+    [tasks, refreshWorkspace, refreshNotifications, refreshProgression],
   )
 
   const addTask: MokiState['addTask'] = useCallback(
@@ -1081,6 +1313,14 @@ export function MokiProvider({ children }: { children: React.ReactNode }) {
         return
       }
 
+      if (parsed.kind === 'sage' && !parsed.query) {
+        appendLocalReply({
+          agents: ['research'],
+          text: 'Please provide a topic for Sage, e.g. `/sage Explain dynamic programming with an active-recall quiz`.',
+        })
+        return
+      }
+
       if (parsed.kind === 'pip' && !parsed.task) {
         appendLocalReply({
           agents: ['task'],
@@ -1111,12 +1351,12 @@ export function MokiProvider({ children }: { children: React.ReactNode }) {
         setMessages((prev) => prev.map((m) => (m.id === id ? updater(m) : m)))
       }
 
-      if (parsed.kind === 'scout' || parsed.kind === 'echo' || parsed.kind === 'sunny') {
+      if (parsed.kind === 'scout' || parsed.kind === 'echo' || parsed.kind === 'sage' || parsed.kind === 'sunny') {
         pendingClarificationRef.current = null
         const userMsgId = nextId()
         const mokiMsgId = nextId()
         const agentList: AgentId[] =
-          parsed.kind === 'scout'
+          parsed.kind === 'scout' || parsed.kind === 'sage'
             ? ['research']
             : parsed.kind === 'echo'
               ? ['communication']
@@ -1126,7 +1366,9 @@ export function MokiProvider({ children }: { children: React.ReactNode }) {
             ? 'Researching the web with Scout…'
             : parsed.kind === 'echo'
               ? 'Drafting with Echo…'
-              : 'Building your weekly plan with Sunny…'
+              : parsed.kind === 'sage'
+                ? 'Preparing your study breakdown with Sage…'
+                : 'Building your weekly plan with Sunny…'
 
         setMessages((prev) => [
           ...prev,
@@ -1156,6 +1398,16 @@ export function MokiProvider({ children }: { children: React.ReactNode }) {
               await Promise.all([refreshWorkspace(), refreshNotifications()])
             } else if (parsed.kind === 'echo') {
               const res = await executeAgent('echo', parsed.instruction, { signal: controller.signal })
+              if (controller.signal.aborted) return
+              updateMessageById(mokiMsgId, (m) => ({
+                ...m,
+                text: res.answer,
+                runStatus: 'completed',
+                error: undefined,
+              }))
+              await Promise.all([refreshWorkspace(), refreshNotifications()])
+            } else if (parsed.kind === 'sage') {
+              const res = await executeAgent('sage', parsed.query, { signal: controller.signal })
               if (controller.signal.aborted) return
               updateMessageById(mokiMsgId, (m) => ({
                 ...m,
@@ -1513,6 +1765,25 @@ export function MokiProvider({ children }: { children: React.ReactNode }) {
       skipOnboarding,
       restartOnboarding,
       resumeOnboarding,
+      progressionState,
+      progressionLoading,
+      progressionError,
+      mokiStudioOpen,
+      setMokiStudioOpen,
+      openMokiStudioWithWave,
+      previewTheme,
+      setPreviewTheme,
+      mokiCosmetics,
+      refreshProgression,
+      startFocus,
+      completeFocus,
+      abandonFocus,
+      spinWheel,
+      claimDailyTargetReward,
+      buyCatalogItem,
+      equipMokiItems,
+      unlockSage,
+      submitReferralCode,
     }),
     [
       view,
@@ -1572,6 +1843,23 @@ export function MokiProvider({ children }: { children: React.ReactNode }) {
       skipOnboarding,
       restartOnboarding,
       resumeOnboarding,
+      progressionState,
+      progressionLoading,
+      progressionError,
+      mokiStudioOpen,
+      openMokiStudioWithWave,
+      previewTheme,
+      mokiCosmetics,
+      refreshProgression,
+      startFocus,
+      completeFocus,
+      abandonFocus,
+      spinWheel,
+      claimDailyTargetReward,
+      buyCatalogItem,
+      equipMokiItems,
+      unlockSage,
+      submitReferralCode,
     ],
   )
 

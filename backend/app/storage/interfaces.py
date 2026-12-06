@@ -315,6 +315,91 @@ class RunStore(Protocol):
     async def list_runs(self, owner_id: str, *, limit: int = 20) -> list[RunRecord]:
         """Return recent runs owned by ``owner_id`` ordered newest first."""
 
+
+FocusSessionStatus = Literal["active", "completed", "abandoned"]
+
+
+class FocusSessionRecord(BaseModel):
+    """Persisted focus timer session."""
+
+    id: str
+    user_id: str
+    task_id: str | None = None
+    task_title: str | None = None
+    target_minutes: int
+    elapsed_minutes: int = 0
+    status: FocusSessionStatus = "active"
+    coins_awarded: int = 0
+    xp_awarded: int = 0
+    started_at: datetime
+    ended_at: datetime | None = None
+
+
+class ReferralEventRecord(BaseModel):
+    """Persisted referral invitation and claim state."""
+
+    id: str
+    referrer_user_id: str
+    referred_user_id: str
+    referral_code: str
+    reward_theme_id: str | None = None
+    referrer_coins: int = 25
+    referred_coins: int = 50
+    status: Literal["pending", "claimed"] = "pending"
+    created_at: datetime
+    claimed_at: datetime | None = None
+
+
+class UserProgressionRecord(BaseModel):
+    """Persisted Moki Coins, XP, streaks, unlocks, equipped cosmetics, and referral state."""
+
+    user_id: str
+    moki_coins: int = 0
+    xp: int = 0
+    current_streak: int = 0
+    longest_streak: int = 0
+    streak_shields: int = 0
+    last_active_date: str | None = None
+    spin_tickets: int = 0
+    total_focus_minutes: int = 0
+    completed_sessions_count: int = 0
+    sage_unlocked: bool = False
+    active_theme: str = "classic"
+    equipped_hat: str | None = None
+    equipped_outfit: str | None = None
+    equipped_accessory: str | None = None
+    owned_items: list[str] = Field(default_factory=lambda: ["theme:classic"])
+    referral_code: str
+    referred_by_code: str | None = None
+    referral_activated: bool = False
+    daily_target_sessions: int = 1
+    daily_target_tasks: int = 2
+    daily_target_claimed_date: str | None = None
+    created_at: datetime
+    updated_at: datetime
+
+
+class ProgressionStore(Protocol):
+    """Persistence contract for Focus Arena progression, coins, unlocks, and referrals."""
+
+    async def get_or_create_progression(self, user_id: str) -> UserProgressionRecord: ...
+
+    async def save_progression(self, record: UserProgressionRecord) -> UserProgressionRecord: ...
+
+    async def find_user_by_referral_code(self, code: str) -> UserProgressionRecord | None: ...
+
+    async def list_focus_sessions(self, user_id: str, *, limit: int = 30) -> list[FocusSessionRecord]: ...
+
+    async def get_focus_session(self, session_id: str) -> FocusSessionRecord | None: ...
+
+    async def save_focus_session(self, session: FocusSessionRecord) -> FocusSessionRecord: ...
+
+    async def list_referrals_for_referrer(self, referrer_user_id: str) -> list[ReferralEventRecord]: ...
+
+    async def get_referral_by_referred_user(self, referred_user_id: str) -> ReferralEventRecord | None: ...
+
+    async def save_referral_event(self, event: ReferralEventRecord) -> ReferralEventRecord: ...
+
     async def update_run_status(
         self,
         run_id: str,

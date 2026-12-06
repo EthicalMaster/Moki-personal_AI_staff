@@ -12,8 +12,10 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from app.agents.echo import EchoAgent
+from app.agents.sage import SageAgent
 from app.agents.scout import ScoutAgent
 from app.api.agents import router as agents_router
+from app.api.focus import router as focus_router
 from app.api.notifications import router as notifications_router
 from app.api.profile import router as profile_router
 from app.api.runner import RunRunner, SyntheticDemoRunner
@@ -27,12 +29,13 @@ from app.orchestration.onboarding import OnboardingEngine
 from app.orchestration.sunny_runner import SunnyRunner
 from app.services.ai_provider import AIProviderService
 from app.services.notifications import NotificationService
+from app.services.progression import ProgressionService
 from app.security import (
     SecurityHeadersMiddleware,
     TokenVerifier,
     build_token_verifier,
 )
-from app.storage.interfaces import NotificationStore, ProfileStore, RunStore, TaskRepository
+from app.storage.interfaces import NotificationStore, ProfileStore, ProgressionStore, RunStore, TaskRepository
 from app.storage.tasks import InMemoryTaskRepository
 from app.storage.memory import InMemoryRunStore
 from app.storage.notifications import (
@@ -40,6 +43,7 @@ from app.storage.notifications import (
     SupabaseNotificationStore,
 )
 from app.storage.profiles import InMemoryProfileStore, SupabaseProfileStore
+from app.storage.progression import InMemoryProgressionStore, SupabaseProgressionStore
 from app.storage.supabase import SupabaseRunStore
 from app.storage.workspace_supabase import SupabaseTaskRepository
 
@@ -159,6 +163,19 @@ def _build_task_repository(settings: Settings) -> TaskRepository:
     )
 
 
+def _build_progression_store(settings: Settings) -> ProgressionStore:
+    if settings.storage_backend == "memory":
+        return InMemoryProgressionStore()
+    if not settings.supabase_url or settings.supabase_secret_key is None:
+        raise ValueError(
+            "SUPABASE_URL and SUPABASE_SECRET_KEY must be configured when STORAGE_BACKEND=supabase."
+        )
+    return SupabaseProgressionStore(
+        supabase_url=settings.supabase_url,
+        supabase_secret_key=settings.supabase_secret_key.get_secret_value(),
+    )
+
+
 def create_app(
     settings: Settings | None = None,
     *,
@@ -168,6 +185,7 @@ def create_app(
     notification_store: NotificationStore | None = None,
     profile_store: ProfileStore | None = None,
     task_repository: TaskRepository | None = None,
+    progression_store: ProgressionStore | None = None,
 ) -> FastAPI:
     """Build and configure the FastAPI application instance."""
 
@@ -200,6 +218,20 @@ def create_app(
     else:
         resolved_task_repository = _build_task_repository(resolved_settings)
 
+    if progression_store is not None:
+        resolved_progression_store = progression_store
+    elif isinstance(store, InMemoryRunStore):
+        resolved_progression_store = InMemoryProgressionStore()
+    else:
+        resolved_progression_store = _build_progression_store(resolved_settings)
+
+    resolved_progression_service = ProgressionService(
+        store=resolved_progression_store,
+        task_repository=resolved_task_repository,
+        profile_store=resolved_profile_store,
+        notification_service=resolved_notification_service,
+    )
+
     # Initialize Sunny with the shared repository, profile store, and notification callback.
     resolved_sunny_runner = SunnyRunner(
         task_repository=resolved_task_repository,
@@ -228,6 +260,7 @@ def create_app(
     )
 
     resolved_echo_agent = EchoAgent(ai_provider=resolved_ai_provider)
+    resolved_sage_agent = SageAgent(ai_provider=resolved_ai_provider)
 
     if runner is not None:
         resolved_runner = runner
@@ -276,6 +309,7 @@ def create_app(
                 resolved_notification_store,
                 resolved_profile_store,
                 resolved_task_repository,
+                resolved_progression_store,
             ):
                 if hasattr(candidate, "aclose"):
                     await candidate.aclose()
@@ -293,11 +327,14 @@ def create_app(
     app.state.profile_store = resolved_profile_store
     app.state.onboarding_engine = resolved_onboarding_engine
     app.state.task_repository = resolved_task_repository
+    app.state.progression_store = resolved_progression_store
+    app.state.progression_service = resolved_progression_service
     app.state.runner = resolved_runner
     app.state.sunny_runner = resolved_sunny_runner
     app.state.ai_provider = resolved_ai_provider
     app.state.scout_agent = resolved_scout_agent
     app.state.echo_agent = resolved_echo_agent
+    app.state.sage_agent = resolved_sage_agent
     app.state.verifier = resolved_verifier
 
     app.add_middleware(SecurityHeadersMiddleware)
@@ -411,5 +448,6 @@ def create_app(
     app.include_router(workspace_router)
     app.include_router(notifications_router)
     app.include_router(profile_router)
+    app.include_router(focus_router)
 
     return app

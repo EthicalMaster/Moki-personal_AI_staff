@@ -71,6 +71,7 @@ export function ProfilePreferencesModal() {
     restartOnboarding,
     resumeOnboarding,
     onboardingSubmitting,
+    mokiCosmetics,
   } = useMoki()
 
   const [displayName, setDisplayName] = useState('')
@@ -172,6 +173,7 @@ export function ProfilePreferencesModal() {
                 }
                 size="sm"
                 className="scale-75"
+                customisationSlots={mokiCosmetics}
                 label="Moki tuning your crew preferences"
               />
             </div>

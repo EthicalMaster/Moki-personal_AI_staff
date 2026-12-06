@@ -29,6 +29,7 @@ export function OnboardingFlow() {
     skipOnboarding,
     resumeOnboarding,
     setProfileModalOpen,
+    mokiCosmetics,
   } = useMoki()
 
   const [selectedOptions, setSelectedOptions] = useState<string[]>([])
@@ -55,7 +56,12 @@ export function OnboardingFlow() {
       >
         <div className="grid items-center md:grid-cols-[210px_1fr]">
           <div className="flex flex-col items-center justify-center border-b border-border/60 bg-ivory/85 px-5 py-6 md:border-b-0 md:border-r">
-            <MokiCompanion expression="celebrating" size="lg" label="Moki celebrating completed setup" />
+            <MokiCompanion
+              expression="celebrating"
+              size="lg"
+              customisationSlots={mokiCosmetics}
+              label="Moki celebrating completed setup"
+            />
             <span className="mt-2 rounded-full bg-mint px-3 py-0.5 font-rounded text-xs font-semibold text-plum">
               All set!
             </span>
@@ -334,6 +340,7 @@ export function OnboardingFlow() {
           <MokiCompanion
             expression={companionExpression}
             size="lg"
+            customisationSlots={mokiCosmetics}
             label={`Moki ${companionStateCopy.toLowerCase()}`}
           />
           <span className="mt-2 rounded-full border border-lavender bg-white px-3 py-1 font-rounded text-xs font-medium text-plum shadow-soft">

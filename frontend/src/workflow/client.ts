@@ -20,13 +20,17 @@ import type {
   NotificationListResponse,
   OnboardingStepResponse,
   PrimaryFocus,
+  ProgressionStateResponse,
+  ReferralEventRecord,
   RunDetailResponse,
   RunEvent,
   RunListResponse,
+  SpinPrizeResponse,
   SunnyApprovalResponse,
   SunnyWeeklyPlanResponse,
   UpdateProfileRequest,
   UserProfileRecord,
+  UserProgressionRecord,
   WorkspaceStateResponse,
 } from './types'
 
@@ -772,6 +776,143 @@ export async function fetchRunDetail(
   })
   if (!response.ok) throw await parseErrorResponse(response)
   return (await response.json()) as RunDetailResponse
+}
+
+export async function fetchProgressionState(): Promise<ProgressionStateResponse> {
+  const baseUrl = getApiBaseUrl()
+  const authHeaders = getAuthHeaders()
+  const response = await fetch(`${baseUrl}/progression/state`, {
+    method: 'GET',
+    headers: { Accept: 'application/json', ...authHeaders },
+  })
+  if (!response.ok) throw await parseErrorResponse(response)
+  return (await response.json()) as ProgressionStateResponse
+}
+
+export async function startFocusSession(payload: {
+  target_minutes: number
+  task_id?: string | null
+  task_title?: string | null
+}): Promise<{ session: import('./types').FocusSessionRecord }> {
+  const baseUrl = getApiBaseUrl()
+  const authHeaders = getAuthHeaders()
+  const response = await fetch(`${baseUrl}/focus/start`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json', ...authHeaders },
+    body: JSON.stringify(payload),
+  })
+  if (!response.ok) throw await parseErrorResponse(response)
+  return (await response.json()) as { session: import('./types').FocusSessionRecord }
+}
+
+export async function completeFocusSession(sessionId: string): Promise<{
+  session: import('./types').FocusSessionRecord
+  progression: UserProgressionRecord
+}> {
+  const baseUrl = getApiBaseUrl()
+  const authHeaders = getAuthHeaders()
+  const response = await fetch(`${baseUrl}/focus/${encodeURIComponent(sessionId)}/complete`, {
+    method: 'POST',
+    headers: { Accept: 'application/json', ...authHeaders },
+  })
+  if (!response.ok) throw await parseErrorResponse(response)
+  return (await response.json()) as {
+    session: import('./types').FocusSessionRecord
+    progression: UserProgressionRecord
+  }
+}
+
+export async function abandonFocusSession(sessionId: string): Promise<{
+  session: import('./types').FocusSessionRecord
+}> {
+  const baseUrl = getApiBaseUrl()
+  const authHeaders = getAuthHeaders()
+  const response = await fetch(`${baseUrl}/focus/${encodeURIComponent(sessionId)}/abandon`, {
+    method: 'POST',
+    headers: { Accept: 'application/json', ...authHeaders },
+  })
+  if (!response.ok) throw await parseErrorResponse(response)
+  return (await response.json()) as { session: import('./types').FocusSessionRecord }
+}
+
+export async function spinCoinWheel(): Promise<SpinPrizeResponse> {
+  const baseUrl = getApiBaseUrl()
+  const authHeaders = getAuthHeaders()
+  const response = await fetch(`${baseUrl}/focus/spin`, {
+    method: 'POST',
+    headers: { Accept: 'application/json', ...authHeaders },
+  })
+  if (!response.ok) throw await parseErrorResponse(response)
+  return (await response.json()) as SpinPrizeResponse
+}
+
+export async function claimDailyTarget(): Promise<{
+  reward_coins: number
+  progression: UserProgressionRecord
+}> {
+  const baseUrl = getApiBaseUrl()
+  const authHeaders = getAuthHeaders()
+  const response = await fetch(`${baseUrl}/progression/daily-target/claim`, {
+    method: 'POST',
+    headers: { Accept: 'application/json', ...authHeaders },
+  })
+  if (!response.ok) throw await parseErrorResponse(response)
+  return (await response.json()) as {
+    reward_coins: number
+    progression: UserProgressionRecord
+  }
+}
+
+export async function unlockCatalogItem(itemId: string): Promise<{ progression: UserProgressionRecord }> {
+  const baseUrl = getApiBaseUrl()
+  const authHeaders = getAuthHeaders()
+  const response = await fetch(`${baseUrl}/progression/unlock`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json', ...authHeaders },
+    body: JSON.stringify({ item_id: itemId }),
+  })
+  if (!response.ok) throw await parseErrorResponse(response)
+  return (await response.json()) as { progression: UserProgressionRecord }
+}
+
+export async function equipCosmetics(payload: {
+  active_theme?: string
+  equipped_hat?: string | null
+  equipped_outfit?: string | null
+  equipped_accessory?: string | null
+}): Promise<{ progression: UserProgressionRecord }> {
+  const baseUrl = getApiBaseUrl()
+  const authHeaders = getAuthHeaders()
+  const response = await fetch(`${baseUrl}/progression/equip`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json', ...authHeaders },
+    body: JSON.stringify(payload),
+  })
+  if (!response.ok) throw await parseErrorResponse(response)
+  return (await response.json()) as { progression: UserProgressionRecord }
+}
+
+export async function unlockSageAgent(): Promise<{ progression: UserProgressionRecord }> {
+  const baseUrl = getApiBaseUrl()
+  const authHeaders = getAuthHeaders()
+  const response = await fetch(`${baseUrl}/progression/unlock-sage`, {
+    method: 'POST',
+    headers: { Accept: 'application/json', ...authHeaders },
+  })
+  if (!response.ok) throw await parseErrorResponse(response)
+  return (await response.json()) as { progression: UserProgressionRecord }
+}
+
+export async function applyReferralCode(referralCode: string): Promise<{ referral: ReferralEventRecord }> {
+  const baseUrl = getApiBaseUrl()
+  const authHeaders = getAuthHeaders()
+  const response = await fetch(`${baseUrl}/referrals/apply`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json', ...authHeaders },
+    body: JSON.stringify({ referral_code: referralCode }),
+  })
+  if (!response.ok) throw await parseErrorResponse(response)
+  return (await response.json()) as { referral: ReferralEventRecord }
 }
 
 export type { PrimaryFocus }

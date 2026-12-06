@@ -5,6 +5,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 
 from app.agents.echo import EchoAgent, EchoConfigurationError, EchoExecutionError
+from app.agents.sage import SageAgent, SageAgentError
 from app.agents.scout import ScoutAgent, ScoutConfigurationError, ScoutExecutionError
 from app.api.deps import get_current_principal, get_settings
 from app.api.schemas import (
@@ -15,7 +16,7 @@ from app.api.schemas import (
 )
 from app.config import Settings
 from app.security import Principal
-from app.storage.interfaces import ProfileStore, TaskRepository
+from app.storage.interfaces import ProfileStore, ProgressionStore, TaskRepository
 
 router = APIRouter(prefix="/agents", tags=["agents"])
 
@@ -40,6 +41,14 @@ def get_profile_store(request: Request) -> ProfileStore | None:
     return getattr(request.app.state, "profile_store", None)
 
 
+def get_sage_agent(request: Request) -> SageAgent | None:
+    return getattr(request.app.state, "sage_agent", None)
+
+
+def get_progression_store(request: Request) -> ProgressionStore | None:
+    return getattr(request.app.state, "progression_store", None)
+
+
 @router.post(
     "/execute",
     status_code=status.HTTP_200_OK,
@@ -59,6 +68,8 @@ async def execute_agent(
     echo_agent: EchoAgent = Depends(get_echo_agent),
     task_repository: TaskRepository = Depends(get_task_repository),
     profile_store: ProfileStore | None = Depends(get_profile_store),
+    sage_agent: SageAgent | None = Depends(get_sage_agent),
+    progression_store: ProgressionStore | None = Depends(get_progression_store),
 ) -> AgentExecuteResponse:
     """Execute a direct specialist request for Scout or Echo."""
     if len(payload.message) > settings.max_message_length:
@@ -95,6 +106,31 @@ async def execute_agent(
                 ],
             )
 
+        if payload.agent == "sage":
+            if progression_store is not None:
+                prog = await progression_store.get_or_create_progression(principal.user_id)
+                if not prog.sage_unlocked:
+                    raise HTTPException(
+                        status_code=status.HTTP_403_FORBIDDEN,
+                        detail="Sage is locked. Reach 500 Moki Coins and a 5-day streak to unlock Sage.",
+                    )
+            if sage_agent is None:
+                raise HTTPException(
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    detail="Sage agent is not configured.",
+                )
+            sage_res = await sage_agent.answer(payload.message, profile=profile)
+            await task_repository.add_activity_for_user(
+                principal.user_id,
+                agent="research",
+                text=f"Studied \"{payload.message[:70]}\" with Sage",
+            )
+            return AgentExecuteResponse(
+                agent="sage",
+                answer=sage_res["answer"],
+                sources=[],
+            )
+
         echo_prefs = (
             profile.agent_preferences.echo.model_dump()
             if profile is not None
@@ -111,7 +147,7 @@ async def execute_agent(
             answer=answer,
             sources=[],
         )
-    except (ScoutConfigurationError, EchoConfigurationError) as exc:
+    except (ScoutConfigurationError, EchoConfigurationError, SageAgentError) as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail=str(exc),

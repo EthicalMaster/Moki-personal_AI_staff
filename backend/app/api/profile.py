@@ -179,13 +179,14 @@ async def get_onboarding_state(
     },
 )
 async def submit_onboarding_answer(
+    request: Request,
     payload: OnboardingAnswerRequest,
     principal: Principal = Depends(get_current_principal),
     engine: OnboardingEngine = Depends(get_onboarding_engine),
 ) -> OnboardingStepResponse:
     """Validate and store an onboarding answer, apply actions, and compute the next question."""
     try:
-        return await engine.submit_answer(
+        step = await engine.submit_answer(
             principal.user_id,
             question_id=payload.question_id,
             answer=payload.answer,
@@ -195,6 +196,12 @@ async def submit_onboarding_answer(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=str(exc),
         ) from exc
+
+    if step.profile.onboarding_status == "completed":
+        prog_service = getattr(request.app.state, "progression_service", None)
+        if prog_service is not None:
+            await prog_service.claim_referral_reward(principal.user_id)
+    return step
 
 
 @router.post(

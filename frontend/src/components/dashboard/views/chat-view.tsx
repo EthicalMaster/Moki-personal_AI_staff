@@ -39,6 +39,7 @@ export function ChatView() {
     cancelActiveRun,
     submitApproval,
     clearChat,
+    mokiCosmetics,
   } = useMoki()
   const endRef = useRef<HTMLDivElement>(null)
   const empty = messages.length === 0 && thinking === null
@@ -69,7 +70,7 @@ export function ChatView() {
       <div className={cn('min-w-0 flex-1', empty ? 'flex flex-col justify-center py-4' : 'pb-8')} aria-live="polite">
         {empty ? (
           <div className="flex flex-col items-center py-2 text-center">
-            <MokiCompanion expression="idle" size="lg" label="Moki ready to coordinate" />
+            <MokiCompanion expression="idle" size="lg" customisationSlots={mokiCosmetics} label="Moki ready to coordinate" />
             <h2 className="mt-4 font-serif text-3xl text-plum">Hi, I&apos;m Moki.</h2>
             <p className="mt-2 max-w-md text-pretty text-plum-soft">
               Tell me what you need in plain language — I&apos;ll plan the steps, bring in the right specialists, review their work, and give you one clear answer.

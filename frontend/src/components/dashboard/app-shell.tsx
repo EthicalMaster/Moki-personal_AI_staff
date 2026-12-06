@@ -3,10 +3,10 @@
 import Link from 'next/link'
 import { useState } from 'react'
 import {
-  Activity,
-  ArrowRight,
   Brain,
   CalendarDays,
+  Coins,
+  Flame,
   LayoutGrid,
   ListTodo,
   LogIn,
@@ -19,9 +19,10 @@ import {
   type LucideIcon,
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
-import { MokiLogo } from '@/components/moki-logo'
+import { MokiLogo, MokiMark } from '@/components/moki-logo'
 import { computeYourDaySummary } from '@/workflow/analytics'
 import { MokiProvider, useMoki, type View } from './moki-store'
+import { MokiStudioModal } from './moki-studio-modal'
 import { NotificationBell } from './notification-bell'
 import { OnboardingFlow } from './onboarding-flow'
 import { ProfilePreferencesModal } from './profile-preferences-modal'
@@ -40,7 +41,7 @@ const nav: { id: View; label: string; icon: LucideIcon; tone: string }[] = [
   { id: 'schedule', label: 'My Schedule', icon: CalendarDays, tone: 'bg-peach' },
   { id: 'agents', label: 'My Agents', icon: Users, tone: 'bg-blush' },
   { id: 'memory', label: 'Memory', icon: Brain, tone: 'bg-lavender' },
-  { id: 'activity', label: 'Activity', icon: Activity, tone: 'bg-butter' },
+  { id: 'activity', label: 'Focus Arena', icon: Flame, tone: 'bg-butter' },
 ]
 
 function NavList({ onNavigate }: { onNavigate?: () => void }) {
@@ -161,8 +162,8 @@ function SidebarFooter({ onNavigate }: { onNavigate?: () => void }) {
           }}
           className="mt-3 inline-flex items-center gap-1.5 font-rounded text-xs font-medium text-butter transition-opacity hover:opacity-85"
         >
-          Open Activity
-          <ArrowRight className="size-3.5" aria-hidden="true" />
+          Open Focus Arena
+          <Flame className="size-3.5" aria-hidden="true" />
         </button>
       </div>
 
@@ -251,13 +252,27 @@ function CurrentView() {
 
 function Shell() {
   const [mobileOpen, setMobileOpen] = useState(false)
+  const { openMokiStudioWithWave, progressionState } = useMoki()
+  const coins = progressionState?.progression?.moki_coins ?? 0
+  const streak = progressionState?.progression?.current_streak ?? 0
 
   return (
     <div className="min-h-dvh overflow-x-clip bg-ivory lg:flex">
       <aside className="sticky top-0 hidden h-dvh w-72 shrink-0 flex-col gap-8 border-r border-sidebar-border bg-sidebar p-5 lg:flex">
-        <Link href="/" aria-label="Back to Moki home" className="px-2 pt-1">
-          <MokiLogo />
-        </Link>
+        <div className="flex items-center gap-2.5 px-2 pt-1">
+          <button
+            type="button"
+            onClick={openMokiStudioWithWave}
+            title="Customize your Moki"
+            aria-label="Open Customize Your Moki"
+            className="rounded-xl transition-transform hover:scale-105 focus-visible:outline-2 focus-visible:outline-plum"
+          >
+            <MokiMark />
+          </button>
+          <Link href="/" aria-label="Back to Moki home" className="font-serif text-2xl font-semibold tracking-tight text-plum">
+            moki<span className="text-[#e0704f]">.</span>
+          </Link>
+        </div>
         <nav aria-label="Dashboard">
           <NavList />
         </nav>
@@ -265,10 +280,30 @@ function Shell() {
       </aside>
 
       <header className="sticky top-0 z-30 flex items-center justify-between border-b border-border bg-ivory/85 px-4 py-3 backdrop-blur-md lg:hidden">
-        <Link href="/" aria-label="Back to Moki home">
-          <MokiLogo />
-        </Link>
+        <div className="flex items-center gap-2.5">
+          <button
+            type="button"
+            onClick={openMokiStudioWithWave}
+            title="Customize your Moki"
+            aria-label="Open Customize Your Moki"
+            className="rounded-xl transition-transform hover:scale-105"
+          >
+            <MokiMark />
+          </button>
+          <Link href="/" aria-label="Back to Moki home" className="font-serif text-2xl font-semibold tracking-tight text-plum">
+            moki<span className="text-[#e0704f]">.</span>
+          </Link>
+        </div>
         <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={openMokiStudioWithWave}
+            aria-label="Moki coins and studio"
+            className="inline-flex items-center gap-1.5 rounded-full border border-border bg-white px-3 py-1.5 font-rounded text-xs font-semibold text-plum shadow-xs"
+          >
+            <Coins className="size-3.5 text-amber-600" aria-hidden="true" />
+            {coins}
+          </button>
           <NotificationBell align="right" />
           <button
             type="button"
@@ -316,6 +351,16 @@ function Shell() {
 
       <div className="flex min-w-0 flex-1 flex-col">
         <div className="hidden items-center justify-end gap-3 px-6 pt-5 lg:flex lg:px-10">
+          <button
+            type="button"
+            onClick={openMokiStudioWithWave}
+            aria-label="Open Customize Your Moki studio"
+            className="inline-flex items-center gap-2 rounded-full border border-border bg-white px-3.5 py-1.5 font-rounded text-xs font-semibold text-plum shadow-soft transition-transform hover:-translate-y-0.5"
+          >
+            <Coins className="size-3.5 text-amber-600" aria-hidden="true" />
+            <span>{coins} Coins</span>
+            {streak > 0 && <span className="text-plum-soft">· {streak}d</span>}
+          </button>
           <NotificationBell align="right" />
         </div>
         <main className="min-w-0 flex-1 px-4 pb-16 pt-6 sm:px-6 lg:px-10 lg:pt-4">
@@ -326,6 +371,7 @@ function Shell() {
         </main>
       </div>
       <ProfilePreferencesModal />
+      <MokiStudioModal />
     </div>
   )
 }

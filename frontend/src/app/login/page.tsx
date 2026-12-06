@@ -51,6 +51,7 @@ export default function LoginPage() {
   const [error, setError] = useState<string | null>(null)
   const [info, setInfo] = useState<string | null>(null)
   const [user, setUser] = useState<AuthUser | null>(null)
+  const [referralBanner, setReferralBanner] = useState<string | null>(null)
 
   const googleBtnRef = useRef<HTMLDivElement>(null)
   const supabaseReady = isSupabaseAuthConfigured()
@@ -62,6 +63,11 @@ export default function LoginPage() {
       const params = new URLSearchParams(window.location.search)
       const callbackError = params.get('error')
       if (callbackError) setError(callbackError)
+      const refCode = params.get('ref')?.trim().toUpperCase()
+      if (refCode) {
+        window.localStorage.setItem('moki_pending_referral_code', refCode)
+        setReferralBanner(refCode)
+      }
     }
     const unsub = subscribeAuth(setUser)
     void initializeAuthSession().then(setUser)
@@ -254,6 +260,11 @@ export default function LoginPage() {
                 <p className="mt-1.5 text-sm text-plum-soft">
                   Sign in to access your AI crew, tasks, schedule, and notifications.
                 </p>
+                {referralBanner && (
+                  <p className="mt-3 rounded-2xl border border-mint bg-mint/45 px-3 py-2 font-rounded text-xs font-medium text-plum">
+                    Friend invite ({referralBanner}) ready — sign in &amp; complete setup to claim +50 Moki Coins!
+                  </p>
+                )}
               </div>
 
               <div

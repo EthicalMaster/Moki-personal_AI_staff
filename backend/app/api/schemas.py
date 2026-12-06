@@ -137,7 +137,7 @@ class ErrorResponse(BaseModel):
     error: ErrorDetail
 
 
-AgentName = Literal["scout", "echo"]
+AgentName = Literal["scout", "echo", "sage"]
 
 
 class AgentSource(BaseModel):

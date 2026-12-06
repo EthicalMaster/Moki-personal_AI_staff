@@ -91,6 +91,10 @@ def get_notification_service(request: Request) -> NotificationService | None:
     return getattr(request.app.state, "notification_service", None)
 
 
+def get_progression_service(request: Request) -> Any:
+    return getattr(request.app.state, "progression_service", None)
+
+
 def _normalize_priority(raw: str | None, deadline: str | None) -> str:
     mapping = {
         "P0": "P0",
@@ -179,8 +183,13 @@ async def update_task(
     principal: Principal = Depends(get_current_principal),
     repo: TaskRepository = Depends(get_task_repository),
     notifier: NotificationService | None = Depends(get_notification_service),
+    progression_service: Any = Depends(get_progression_service),
 ) -> dict[str, Any]:
     """Update a task's completion status or title."""
+    before_tasks = await repo.list_for_user(principal.user_id)
+    before_task = next((t for t in before_tasks if t.get("id") == task_id), None)
+    was_completed = before_task is not None and before_task.get("status") == "completed"
+
     updates: dict[str, Any] = {"id": task_id}
     if payload.status is not None:
         updates["status"] = payload.status
@@ -219,6 +228,11 @@ async def update_task(
                 title="Task completed",
                 message=f"Marked '{updated.get('title', task_id)}' as done.",
                 related_task_id=task_id,
+            )
+        if payload.status == "completed" and not was_completed and progression_service is not None:
+            await progression_service.record_task_completed(
+                principal.user_id,
+                str(updated.get("title", task_id)),
             )
     return {"task": updated}
 

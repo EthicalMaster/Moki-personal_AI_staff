@@ -27,6 +27,17 @@ test('parses /echo command and preserves multi-line instruction', () => {
   })
 })
 
+test('parses /sage command and preserves study topic', () => {
+  assert.deepEqual(parseSlashCommand('/sage Eigenvalues and PCA'), {
+    kind: 'sage',
+    query: 'Eigenvalues and PCA',
+  })
+  assert.deepEqual(parseSlashCommand('/SAGE  '), {
+    kind: 'sage',
+    query: '',
+  })
+})
+
 test('parses /pip command and extracts task text', () => {
   assert.deepEqual(parseSlashCommand('/pip Schedule dentist Friday 4 PM for 30 minutes'), {
     kind: 'pip',
@@ -52,6 +63,7 @@ test('parses /help and rejects unknown slash commands', () => {
   assert.match(HELP_TEXT, /\/echo/)
   assert.match(HELP_TEXT, /\/pip/)
   assert.match(HELP_TEXT, /\/sunny/)
+  assert.match(HELP_TEXT, /\/sage/)
   assert.match(HELP_TEXT, /\/help/)
 
   assert.deepEqual(parseSlashCommand('/unknown do something'), {

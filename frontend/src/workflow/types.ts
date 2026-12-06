@@ -112,7 +112,7 @@ export type ApprovalResponse = {
   idempotent_replay: boolean
 }
 
-export type AgentName = 'scout' | 'echo'
+export type AgentName = 'scout' | 'echo' | 'sage'
 
 export type AgentSource = {
   title: string
@@ -365,4 +365,96 @@ export type RunListResponse = {
 export type RunDetailResponse = {
   run: RunSummaryRecord
   events: RunEvent[]
+}
+
+export type FocusSessionRecord = {
+  id: string
+  user_id: string
+  task_id?: string | null
+  task_title?: string | null
+  target_minutes: number
+  elapsed_minutes: number
+  status: 'active' | 'completed' | 'abandoned'
+  coins_awarded: number
+  xp_awarded: number
+  started_at: string
+  ended_at?: string | null
+}
+
+export type CatalogItemRecord = {
+  id: string
+  kind: 'theme' | 'hat' | 'outfit' | 'accessory'
+  name: string
+  description: string
+  price: number
+  preview_color: string
+  owned: boolean
+}
+
+export type UserProgressionRecord = {
+  user_id: string
+  moki_coins: number
+  xp: number
+  current_streak: number
+  longest_streak: number
+  streak_shields: number
+  last_active_date?: string | null
+  spin_tickets: number
+  total_focus_minutes: number
+  completed_sessions_count: number
+  sage_unlocked: boolean
+  active_theme: string
+  equipped_hat?: string | null
+  equipped_outfit?: string | null
+  equipped_accessory?: string | null
+  owned_items: string[]
+  referral_code: string
+  referred_by_code?: string | null
+  referral_activated: boolean
+  daily_target_sessions: number
+  daily_target_tasks: number
+  daily_target_claimed_date?: string | null
+}
+
+export type ReferralEventRecord = {
+  id: string
+  referrer_user_id: string
+  referred_user_id: string
+  referral_code: string
+  reward_theme_id?: string | null
+  referrer_coins: number
+  referred_coins: number
+  status: 'pending' | 'claimed'
+  created_at: string
+  claimed_at?: string | null
+}
+
+export type ProgressionStateResponse = {
+  progression: UserProgressionRecord
+  active_session: FocusSessionRecord | null
+  recent_sessions: FocusSessionRecord[]
+  catalog: CatalogItemRecord[]
+  sage_requirement: {
+    coins: number
+    streak: number
+    eligible: boolean
+  }
+  today_progress: {
+    date: string
+    tasks_completed_today: number
+    sessions_completed_today: number
+    target_tasks: number
+    target_sessions: number
+    claimed_today: boolean
+    eligible_to_claim: boolean
+  }
+  referrals: ReferralEventRecord[]
+  incoming_referral: ReferralEventRecord | null
+}
+
+export type SpinPrizeResponse = {
+  prize_id: string
+  label: string
+  value: number
+  progression: UserProgressionRecord
 }

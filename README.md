@@ -48,6 +48,7 @@ The planned specialist team includes:
 | Sunny | Planning and schedule organization |
 | Pip | Task management and prioritization |
 | Echo | Communication and drafting assistance |
+| Sage | Secret unlockable deep-learning & active-recall study mentor |
 
 Specialists collaborate when a request requires multiple capabilities, with **Moki** planning dependencies, reviewing specialist outputs, requesting revisions when gaps appear, and delivering one coherent response.
 
@@ -112,8 +113,9 @@ The current frontend includes:
   - Overview with personalized crew greeting proposals and live progress
   - Ask Moki natural-language chat with Markdown rendering, separate source cards, persistent run history across reloads, and a collapsible real-time execution timeline
   - Notification bell & popover synced to authenticated backend `/notifications` APIs
-  - Task management view (`My Tasks`), Schedule view (`My Schedule` & Sunny weekly-plan approval flow), Agent workspace (`My Agents`), and Memory view
-  - Compact sidebar **Your Day** card & redesigned **Activity & Overview** analytics dashboard (live counts, priority/schedule mix, 7-day completions, deadlines, approvals, and crew log)
+  - Task management view (`My Tasks`), Schedule view (`My Schedule` & Sunny weekly-plan approval flow), Agent workspace (`My Agents` including unlockable `Sage`), and Memory view
+  - Compact sidebar **Your Day** card & **Focus Arena** (replacing `Activity` with server-validated Focus timers, daily targets, streaks, Moki Coins, Coin Spin milestones, and live analytics/crew log)
+  - Top-left waving Moki (`"Hiii!"`) trigger & **Customize Your Moki** studio with live character & whole-app preview for seasonal themes (`Warm Ivory`, `Winter Frost`, `Diwali Golden Glow`, `New Year Midnight`, `Sakura Spring`, `Matcha Focus`), wardrobe cosmetics, and Refer-a-Friend rewards
 - Responsive desktop & mobile navigation with `prefers-reduced-motion` support
 - Unified clay Moki branding across navbar/sidebar marks, favicons, and `OpenGraph` metadata
 
@@ -189,8 +191,9 @@ The FastAPI backend exposes authenticated, owner-scoped endpoints:
 - `POST /runs/{id}/reply` — Submit a clarification reply to a paused run.
 - `POST /runs/{id}/approval` — Approve or reject a pending Pip or Sunny proposal idempotently.
 - `POST /runs/{id}/cancel` — Cancel an active run.
-- `POST /agents/execute` — Direct specialist execution for `/scout` and `/echo`.
+- `POST /agents/execute` — Direct specialist execution for `/scout`, `/echo`, and `/sage` (HTTP `403` when Sage is locked).
 - `POST /sunny/weekly-plan` & `POST /sunny/weekly-plan/{id}/approval` — Weekly plan proposals and approvals.
+- `GET /progression/state`, `POST /focus/{start,id/complete,id/abandon,spin}`, `POST /progression/{daily-target/claim,unlock,unlock-sage}`, `PATCH /progression/equip`, `POST /referrals/{apply,claim}` — Focus Arena, Moki Coins, Studio unlocks/equips, Sage gating, and Refer-a-Friend endpoints.
 - `GET /workspace/state`, `/tasks`, `/routines`, `/memories` — Persistent workspace CRUD endpoints.
 - `GET /auth/me` — Verify authenticated caller identity and active storage mode.
 - `GET` / `PATCH /profile` & `GET /onboarding/state`, `POST /onboarding/{answer,back,skip,restart,resume}` — User profile, adaptive onboarding, and specialist preference APIs.
@@ -201,7 +204,7 @@ The SSE event protocol supports:
 - Orchestration lifecycle: `request_understood`, `execution_plan_created`, `delegation_started`, `specialist_started`, `specialist_completed`, `specialist_failed`, `review_started`, `review_passed`, `revision_requested`, `final_response_ready`, `notification_created`, `run_cancelled`
 - Scheduling & approvals: `change_understood`, `conflict_found`, `proposal_ready`, `plan_saved`, `needs_clarification`, `run_failed`
 
-**Storage note:** When `STORAGE_BACKEND=supabase`, runs, events, notifications, user profiles/onboarding, workspace tasks/routines/memories/activities, and Sunny weekly proposals persist in Supabase PostgreSQL (migrations `0001`–`0004`). `STORAGE_BACKEND=memory` keeps fast process-local repositories for `local` development and automated tests.
+**Storage note:** When `STORAGE_BACKEND=supabase`, runs, events, notifications, user profiles/onboarding, workspace tasks/routines/memories/activities, Sunny weekly proposals, and Focus/Progression/Referral state persist in Supabase PostgreSQL (migrations `0001`–`0005`). `STORAGE_BACKEND=memory` keeps fast process-local repositories for `local` development and automated tests.
 
 ---
 
@@ -371,10 +374,16 @@ Run the SQL migrations in `supabase/migrations/` in order via the Supabase SQL E
 2. `supabase/migrations/0002_events_and_notifications.sql`
 3. `supabase/migrations/0003_user_profiles_and_onboarding.sql`
 4. `supabase/migrations/0004_workspace_entities.sql`
+5. `supabase/migrations/0005_focus_and_customisation.sql`
 
 Use the backend configuration source for the exact accepted values and security restrictions.
 
 Never expose backend secret keys in frontend variables, browser code, screenshots or Git commits.
+
+### Vercel deployment notes
+
+- **Frontend (`Root Directory: frontend`)**: Set `NEXT_PUBLIC_API_BASE_URL`, `NEXT_PUBLIC_SITE_URL`, `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` (and optional `NEXT_PUBLIC_GOOGLE_CLIENT_ID`). Keep `NEXT_PUBLIC_ENABLE_LOCAL_DEV_AUTH=false` in production. Also add your Vercel URL (`https://<frontend-domain>.vercel.app/auth/callback`) to **Supabase Auth -> URL Configuration -> Redirect URLs**.
+- **Backend (`Root Directory: backend`)**: `backend/api/index.py`, `backend/vercel.json`, and `backend/requirements.txt` allow importing the `backend` folder as a Vercel Python project with `APP_ENV=production`, `STORAGE_BACKEND=supabase`, `ALLOW_LOCAL_DEV_AUTH=false`, `CORS_ORIGINS=["https://<frontend-domain>.vercel.app"]`, `SUPABASE_URL`, `SUPABASE_SECRET_KEY`, `GROQ_API_KEY`, `GOOGLE_API_KEY`, and `TAVILY_API_KEY`. *Note:* Because `POST /runs` executes multi-agent runs in background `asyncio` tasks streamed over long-lived `GET /runs/{id}/events` SSE connections, a persistent ASGI host (such as Render, Railway, or Fly.io) is recommended for full live `Ask Moki` SSE streaming without serverless lambda timeouts.
 
 ---
 
@@ -439,9 +448,9 @@ MOKI is actively evolving. The following roadmap separates the product vision fr
 - [x] Secure backend token verification (`SupabaseTokenVerifier`)
 - [x] Persistent run, SSE event, and notification storage (`0001` & `0002` migrations)
 
-### Engagement & customization (planned next)
-- [ ] Focus Arena (replacing `Activity` with Focus timer sessions, daily streaks, XP, Moki Coins & Coin Spin milestones)
-- [ ] Top-left Moki mascot wave & **Customize Your Moki** wardrobe, accessories, themes, and referrals
+### Engagement & customization
+- [x] Focus Arena (replacing `Activity` with server-validated Focus timers, daily streaks, XP, Moki Coins & Coin Spin milestones)
+- [x] Top-left Moki mascot wave (`"Hiii!"`) & **Customize Your Moki** studio with live wardrobe/theme previews, articulated animations, `Sage` study agent unlock, and Refer-a-Friend mystery theme rewards
 
 ### Productivity integrations
 - [ ] Google Calendar OAuth integration & sync

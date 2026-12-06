@@ -25,7 +25,7 @@ function formatClock(iso: string): string {
 }
 
 export function OverviewView() {
-  const { authUser, profile, tasks, routines, activities, thinking, workspaceError, setView, sendMessage } = useMoki()
+  const { authUser, profile, tasks, routines, activities, thinking, workspaceError, setView, sendMessage, mokiCosmetics } = useMoki()
   const [adding, setAdding] = useState(false)
   const [now] = useState(() => new Date())
 
@@ -94,6 +94,7 @@ export function OverviewView() {
               <MokiCompanion
                 expression={thinking !== null ? 'thinking' : 'idle'}
                 size="md"
+                customisationSlots={mokiCosmetics}
                 label={thinking !== null ? 'Moki coordinating your crew' : 'Moki ready in your workspace'}
               />
             </div>
