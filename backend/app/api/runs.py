@@ -11,17 +11,36 @@ from app.api.schemas import (
     TERMINAL_RUN_STATUSES,
     ApprovalRequest,
     ApprovalResponse,
+    CancelRunResponse,
     CreateRunRequest,
     CreateRunResponse,
     ErrorResponse,
-        RunEvent,
-        ReplyRunRequest,
+    ReplyRunRequest,
+    RunEvent,
 )
 from app.config import Settings
 from app.security import Principal
 from app.storage.interfaces import ApprovalConflictError, RunNotFoundError, RunStore
 
 router = APIRouter(prefix="/runs", tags=["runs"])
+
+
+_REPLAY_TERMINAL_EVENTS: frozenset[str] = frozenset(
+    {
+        "plan_saved",
+        "final_response_ready",
+        "run_failed",
+        "run_cancelled",
+        "needs_clarification",
+    }
+)
+
+_LIVE_TERMINAL_EVENTS: frozenset[str] = frozenset(
+    {
+        *_REPLAY_TERMINAL_EVENTS,
+        "proposal_ready",
+    }
+)
 
 
 def _parse_last_event_id(raw_value: str | None) -> int:
@@ -117,6 +136,50 @@ async def submit_reply(
         "run_id": run_id,
         "message": "Reply received.",
     }
+
+
+@router.post(
+    "/{run_id}/cancel",
+    status_code=status.HTTP_200_OK,
+    response_model=CancelRunResponse,
+    responses={
+        401: {"model": ErrorResponse},
+        403: {"model": ErrorResponse},
+        404: {"model": ErrorResponse},
+        503: {"model": ErrorResponse},
+    },
+)
+async def cancel_run(
+    run_id: str,
+    principal: Principal = Depends(get_current_principal),
+    store: RunStore = Depends(get_store),
+    runner: RunRunner = Depends(get_runner),
+) -> CancelRunResponse:
+    """Cancel an in-flight workflow run owned by the caller."""
+    existing = await store.get_run(run_id)
+    if existing is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Run '{run_id}' was not found.",
+        )
+
+    if existing.owner_id != principal.user_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You do not have permission to access this run.",
+        )
+
+    cancelled = False
+    if hasattr(runner, "cancel"):
+        cancelled = await runner.cancel(run_id)
+
+    latest = await store.get_run(run_id)
+    final_status = latest.status if latest is not None else existing.status
+    return CancelRunResponse(
+        run_id=run_id,
+        status=final_status,
+        cancelled=cancelled,
+    )
 @router.post(
     "/{run_id}/approval",
     status_code=status.HTTP_200_OK,
@@ -234,7 +297,7 @@ async def stream_run_events(
                 if event.seq > last_sent_seq:
                     yield _format_sse_event(event)
                     last_sent_seq = event.seq
-                    if event.type in ("plan_saved", "run_failed", "needs_clarification"):
+                    if event.type in _REPLAY_TERMINAL_EVENTS:
                         return
 
             if record.status in TERMINAL_RUN_STATUSES:
@@ -256,7 +319,7 @@ async def stream_run_events(
                     if next_event.seq > last_sent_seq:
                         yield _format_sse_event(next_event)
                         last_sent_seq = next_event.seq
-                        if next_event.type in ("plan_saved", "run_failed", "needs_clarification"):
+                        if next_event.type in _LIVE_TERMINAL_EVENTS:
                             return
                 else:
                     current = await store.get_run(run_id)

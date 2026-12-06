@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Awaitable, Callable
 from datetime import date
 from typing import Any
 from uuid import uuid4
@@ -19,11 +20,19 @@ class SunnyRunner:
         self,
         task_repository: InMemoryTaskRepository,
         planner: WeeklyPlanner | None = None,
+        notification_callback: Callable[..., Awaitable[None]] | None = None,
     ) -> None:
         self._tasks = task_repository
         self._planner = planner or WeeklyPlanner()
+        self._notify = notification_callback
         self._pending: dict[str, dict[str, Any]] = {}
         self._lock = asyncio.Lock()
+
+    def set_notification_callback(
+        self, callback: Callable[..., Awaitable[None]] | None
+    ) -> None:
+        """Attach or update the async notification callback."""
+        self._notify = callback
 
     async def create_weekly_plan(
         self,
@@ -59,6 +68,16 @@ class SunnyRunner:
                 owner_id,
                 agent="planner",
                 text=f"Generated weekly plan ({plan['week_start']} to {plan['week_end']}) awaiting approval",
+            )
+
+        if self._notify is not None:
+            await self._notify(
+                user_id=owner_id,
+                notif_type="approval_required",
+                title="Weekly plan ready for review",
+                message=f"Sunny prepared your plan for {plan['week_start']} to {plan['week_end']}.",
+                dedupe_key=f"approval_required:sunny:{proposal_id}",
+                metadata={"proposal_id": proposal_id, "agent": "sunny"},
             )
 
         return {
@@ -134,6 +153,16 @@ class SunnyRunner:
                 owner_id,
                 agent="planner",
                 text=f"Applied weekly plan ({len(updates)} task(s) scheduled)",
+            )
+
+        if self._notify is not None:
+            await self._notify(
+                user_id=owner_id,
+                notif_type="schedule_updated",
+                title="Weekly plan applied",
+                message=f"Sunny scheduled {len(updates)} task(s) into your week.",
+                dedupe_key=f"schedule_updated:sunny:{proposal_id}",
+                metadata={"proposal_id": proposal_id, "updated_tasks": len(updates)},
             )
 
         return {

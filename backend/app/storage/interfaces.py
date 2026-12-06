@@ -1,11 +1,88 @@
 """Storage contracts for workflow runs and ordered SSE events."""
 
 from datetime import datetime
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from app.api.schemas import ApprovalDecision, EventType, RunEvent, RunStatus
+
+NotificationType = Literal[
+    "task_created",
+    "task_completed",
+    "schedule_updated",
+    "approval_required",
+    "agent_started",
+    "agent_completed",
+    "agent_failed",
+    "review_revision",
+    "orchestration_completed",
+    "orchestration_failed",
+    "system",
+]
+
+
+class NotificationRecord(BaseModel):
+    """Persisted user-scoped notification item."""
+
+    id: str
+    user_id: str
+    type: NotificationType
+    title: str
+    message: str
+    read: bool = False
+    created_at: datetime
+    related_run_id: str | None = None
+    related_task_id: str | None = None
+    dedupe_key: str | None = None
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+
+class NotificationStore(Protocol):
+    """Persistence contract for user-scoped notifications."""
+
+    async def create_notification(
+        self,
+        *,
+        user_id: str,
+        notif_type: NotificationType,
+        title: str,
+        message: str,
+        related_run_id: str | None = None,
+        related_task_id: str | None = None,
+        dedupe_key: str | None = None,
+        metadata: dict[str, Any] | None = None,
+    ) -> tuple[NotificationRecord, bool]:
+        """Create a notification or return an existing one if dedupe_key matches."""
+
+    async def list_notifications(
+        self,
+        user_id: str,
+        *,
+        unread_only: bool = False,
+        limit: int = 50,
+    ) -> list[NotificationRecord]:
+        """Return notifications owned by ``user_id`` ordered newest first."""
+
+    async def count_unread(self, user_id: str) -> int:
+        """Return the number of unread notifications owned by ``user_id``."""
+
+    async def mark_read(
+        self,
+        user_id: str,
+        notification_id: str,
+    ) -> NotificationRecord | None:
+        """Mark one notification owned by ``user_id`` as read."""
+
+    async def mark_all_read(self, user_id: str) -> int:
+        """Mark all unread notifications owned by ``user_id`` as read; return count."""
+
+    async def delete_notification(
+        self,
+        user_id: str,
+        notification_id: str,
+    ) -> bool:
+        """Delete a notification owned by ``user_id``."""
 
 
 class RunNotFoundError(LookupError):

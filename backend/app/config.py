@@ -42,6 +42,8 @@ class Settings(BaseSettings):
     ai_timeout_seconds: float = Field(default=30.0, gt=0.0)
     tavily_timeout_seconds: float = Field(default=15.0, gt=0.0)
     tavily_max_results: int = Field(default=5, ge=1, le=10)
+    max_specialist_retries: int = Field(default=2, ge=0, le=5)
+    orchestration_step_timeout_seconds: float = Field(default=45.0, gt=0.0)
 
     @model_validator(mode="after")
     def validate_safety_guards(self) -> "Settings":

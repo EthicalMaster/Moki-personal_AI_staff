@@ -31,6 +31,26 @@ class RunRunner(Protocol):
         """Process an approval or rejection decision for a pending proposal."""
     async def handle_reply(self, run_id: str, message: str) -> None:
         """Process a user's reply to a clarification question."""
+
+    async def cancel(self, run_id: str) -> bool:
+        """Cancel an in-flight run if active in this process."""
+
+    async def handle_reply(self, run_id: str, message: str) -> None:
+        """Synthetic demo stub does not use multi-turn clarification."""
+        raise ValueError("No pending clarification conversation found.")
+
+    async def cancel(self, run_id: str) -> bool:
+        """Cancel a synthetic run if not already terminal."""
+        record = await self._store.get_run(run_id)
+        if record is None or record.status in ("completed", "failed", "cancelled"):
+            return False
+        await self._store.append_event(
+            run_id,
+            "run_cancelled",
+            {"synthetic": True, "label": "synthetic-stub", "reason": "Run cancelled by user."},
+        )
+        return True
+
     async def shutdown(self) -> None:
         """Cancel and await any background tasks during server shutdown."""
 
@@ -195,6 +215,22 @@ class SyntheticDemoRunner:
                 )
             except Exception:
                 logger.exception("Failed to record run_failed for run_id=%s", run_id)
+
+    async def handle_reply(self, run_id: str, message: str) -> None:
+        """Synthetic demo stub does not use multi-turn clarification."""
+        raise ValueError("No pending clarification conversation found.")
+
+    async def cancel(self, run_id: str) -> bool:
+        """Cancel a synthetic run if not already terminal."""
+        record = await self._store.get_run(run_id)
+        if record is None or record.status in ("completed", "failed", "cancelled"):
+            return False
+        await self._store.append_event(
+            run_id,
+            "run_cancelled",
+            {"synthetic": True, "label": "synthetic-stub", "reason": "Run cancelled by user."},
+        )
+        return True
 
     async def shutdown(self) -> None:
         if not self._tasks:

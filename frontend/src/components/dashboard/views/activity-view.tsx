@@ -20,7 +20,7 @@ export function ActivityView() {
           icon={Activity}
           tone="bg-butter"
           title="No activity yet"
-          body="Run /scout, /echo, /pip, or /sunny in Ask Moki to see live crew actions recorded here."
+          body="Ask Moki anything in chat — or create tasks and weekly plans — to see live crew actions recorded here."
           action={
             <button
               type="button"

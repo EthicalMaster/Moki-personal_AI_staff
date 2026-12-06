@@ -28,7 +28,9 @@ def get_token_verifier(request: Request) -> TokenVerifier:
     return request.app.state.verifier
 
 
-def get_current_principal(request: Request) -> Principal:
+async def get_current_principal(request: Request) -> Principal:
     """Authenticate the incoming request using the configured TokenVerifier."""
     verifier = get_token_verifier(request)
+    if hasattr(verifier, "verify_request_async"):
+        return await verifier.verify_request_async(request)  # type: ignore[no-any-return]
     return verifier.verify_request(request)

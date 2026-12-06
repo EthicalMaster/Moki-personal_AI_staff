@@ -49,9 +49,7 @@ The planned specialist team includes:
 | Pip | Task management and prioritization |
 | Echo | Communication and drafting assistance |
 
-Specialists are intended to collaborate when a request requires multiple capabilities. Moki remains responsible for coordinating the work and communicating the result.
-
-*The complete multi-agent orchestration and integrations are under active development.*
+Specialists collaborate when a request requires multiple capabilities, with **Moki** planning dependencies, reviewing specialist outputs, requesting revisions when gaps appear, and delivering one coherent response.
 
 ---
 
@@ -104,22 +102,18 @@ See [`docs/agent-scheduling.md`](docs/agent-scheduling.md) for implementation de
 
 The frontend is being developed as a unified productivity workspace.
 
-The current frontend foundation includes:
+The current frontend includes:
 
-- Public landing page
-- MOKI dashboard
-- Overview
-- Ask Moki interface
-- Task management view
-- Schedule view
-- Agent workspace
-- Memory view
-- Activity view
-- Responsive navigation and Moki branding
-
-The interface is built around a friendly, approachable workspace rather than a conventional chatbot layout.
-
-Authentication, persistent user data and additional integrations are being developed alongside the product.
+- Public landing page (`/`)
+- Integrated login & sign-up page (`/login`) supporting Email/Password, Google Sign-In / Supabase Auth, and Local Dev Workspace mode
+- MOKI dashboard (`/app`):
+  - Overview
+  - Ask Moki natural-language chat with Markdown rendering, separate source cards, and a collapsible real-time execution timeline
+  - Notification bell & popover synced to authenticated backend `/notifications` APIs
+  - Task management view
+  - Schedule view & Sunny weekly-plan approval flow
+  - Agent workspace, Memory view, and Activity view
+- Responsive desktop & mobile navigation with `prefers-reduced-motion` support
 
 ---
 
@@ -127,13 +121,13 @@ Authentication, persistent user data and additional integrations are being devel
 
 | Layer | Technologies |
 |---|---|
-| Frontend | Next.js 16, React 19, TypeScript |
+| Frontend | Next.js 16, React 19, TypeScript, `react-markdown` + `remark-gfm` |
 | Styling | Tailwind CSS 4 |
 | UI icons | Lucide React |
 | Backend | Python 3.12+, FastAPI |
 | Validation | Pydantic |
-| AI integrations | Gemini, Groq (integration work in progress) |
-| Authentication and database | Supabase (integration in progress) |
+| AI & search integrations | Groq (primary), Gemini (fallback), Tavily (Scout live web search) |
+| Authentication and database | Supabase Auth (`SupabaseTokenVerifier`) & PostgreSQL (`runs`, `run_events`, `notifications`) |
 | Workflow communication | HTTP APIs, Server-Sent Events |
 | Version control | Git and GitHub |
 | Frontend deployment target | Vercel |
@@ -181,28 +175,28 @@ The stack may evolve as the project moves from its initial implementation to a m
            PERSISTENT STORAGE
 ```
 
-*Conceptual target architecture. Not every component and connection shown is implemented in the current repository.*
+*Moki orchestrates Scout, Echo, Pip, and Sunny through validated execution plans, bounded review loops, and user-approved schedule changes.*
 
-### Backend workflow foundation
+### Backend workflow & API foundation
 
-The current FastAPI backend provides a workflow-run foundation:
+The FastAPI backend exposes authenticated, owner-scoped endpoints:
 
-- `POST /runs` — Create a workflow run.
-- `GET /runs/{id}/events` — Receive workflow events through Server-Sent Events.
-- `/health` — Check backend health.
+- `POST /runs` — Create a Moki orchestration run (`MokiRunRunner` / `MokiCoordinator`).
+- `GET /runs/{id}/events` — Stream ordered workflow events over SSE (with `Last-Event-ID` replay).
+- `POST /runs/{id}/reply` — Submit a clarification reply to a paused run.
+- `POST /runs/{id}/approval` — Approve or reject a pending Pip or Sunny proposal idempotently.
+- `POST /runs/{id}/cancel` — Cancel an active run.
+- `POST /agents/execute` — Direct specialist execution for `/scout` and `/echo`.
+- `POST /sunny/weekly-plan` & `POST /sunny/weekly-plan/{id}/approval` — Weekly plan proposals and approvals.
+- `GET /workspace/state`, `/tasks`, `/routines`, `/memories` — Workspace CRUD endpoints.
+- `GET /notifications`, `GET /notifications/unread-count`, `POST /notifications/{id}/read`, `POST /notifications/read-all`, `DELETE /notifications/{id}` — Persistent user-scoped notifications.
+- `GET /health` — Check backend health.
 
-The event protocol supports:
-- `change_understood`
-- `conflict_found`
-- `proposal_ready`
-- `plan_saved`
-- `run_failed`
+The SSE event protocol supports:
+- Orchestration lifecycle: `request_understood`, `execution_plan_created`, `delegation_started`, `specialist_started`, `specialist_completed`, `specialist_failed`, `review_started`, `review_passed`, `revision_requested`, `final_response_ready`, `notification_created`, `run_cancelled`
+- Scheduling & approvals: `change_understood`, `conflict_found`, `proposal_ready`, `plan_saved`, `needs_clarification`, `run_failed`
 
-Events carry a run identifier, sequence number, event type and associated data.
-
-The frontend workflow client handles event-stream parsing, duplicate sequence filtering, cancellation and API errors.
-
-**Current implementation note:** The default backend runner is a synthetic demonstration runner. Full live orchestration, approval handling and persistent workflow execution remain integration tasks.
+**Storage note:** `runs`, `run_events`, and `notifications` persist in Supabase PostgreSQL when `STORAGE_BACKEND=supabase` (migrations `0001_runs_and_events.sql` and `0002_events_and_notifications.sql`). Workspace tasks, routines, memories, and in-flight proposal/clarification maps currently use `InMemoryTaskRepository` / process memory.
 
 ---
 
@@ -345,21 +339,31 @@ Keep credentials outside the repository.
 | Variable | Purpose |
 |---|---|
 | `NEXT_PUBLIC_API_BASE_URL` | Backend API base URL |
+| `NEXT_PUBLIC_ENABLE_LOCAL_DEV_AUTH` | Enable local dev workspace auth in development |
+| `NEXT_PUBLIC_DEV_USER_ID` | Default local dev user identifier |
 | `NEXT_PUBLIC_SUPABASE_URL` | Supabase project URL |
-| `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` | Supabase publishable key |
+| `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` | Supabase publishable/anon key |
+| `NEXT_PUBLIC_GOOGLE_CLIENT_ID` | Optional Google OAuth Web Client ID for GSI sign-in |
 
 ### Backend
 
 | Variable | Purpose |
 |---|---|
-| `APP_ENV` | Runtime environment |
-| `STORAGE_BACKEND` | Storage implementation |
+| `APP_ENV` | Runtime environment (`local`, `test`, `staging`, `production`) |
+| `STORAGE_BACKEND` | Storage implementation (`memory` or `supabase`) |
 | `CORS_ORIGINS` | Allowed frontend origins |
 | `SUPABASE_URL` | Supabase project URL |
-| `SUPABASE_SECRET_KEY` | Server-side Supabase secret |
-| `GOOGLE_API_KEY` | Gemini/Google AI integration |
-| `GROQ_API_KEY` | Groq integration |
-| `ALLOW_LOCAL_DEV_AUTH` | Local development authentication switch |
+| `SUPABASE_SECRET_KEY` | Server-side Supabase secret key |
+| `GOOGLE_API_KEY` | Gemini fallback AI integration |
+| `GROQ_API_KEY` | Groq primary AI integration |
+| `TAVILY_API_KEY` | Tavily web search integration (Scout) |
+| `ALLOW_LOCAL_DEV_AUTH` | Local development authentication switch (`false` in production) |
+
+### Supabase migrations
+
+Run the SQL migrations in `supabase/migrations/` in order via the Supabase SQL Editor:
+1. `supabase/migrations/0001_runs_and_events.sql`
+2. `supabase/migrations/0002_events_and_notifications.sql`
 
 Use the backend configuration source for the exact accepted values and security restrictions.
 
@@ -413,16 +417,16 @@ MOKI is actively evolving. The following roadmap separates the product vision fr
 - [x] FastAPI application foundation
 - [x] Workflow run and SSE event protocol
 - [x] Deterministic scheduling specialist foundation
-- [ ] Complete central orchestration
-- [ ] Live specialist-agent execution
-- [ ] Unified user experience
+- [x] Central Moki orchestration with DAG planning and bounded specialist review loops
+- [x] Live specialist-agent execution (Scout, Echo, Pip, Sunny)
+- [x] Unified user experience (Markdown rendering, execution timeline, and real-time notifications)
 
 ### Authentication and data
-- [ ] Supabase authentication
-- [ ] Google Sign-In
-- [ ] Persistent user-specific data
-- [ ] Secure backend token verification
-- [ ] Persistent task and workflow storage
+- [x] Supabase authentication & `/login` UI
+- [x] Google Sign-In integration support
+- [ ] Persistent user-specific workspace task/memory storage
+- [x] Secure backend token verification (`SupabaseTokenVerifier`)
+- [x] Persistent run, SSE event, and notification storage (`0001` & `0002` migrations)
 
 ### Productivity integrations
 - [ ] Google Calendar integration
@@ -433,8 +437,8 @@ MOKI is actively evolving. The following roadmap separates the product vision fr
 - [ ] Schedule conflict resolution
 
 ### Reliability and deployment
-- [ ] Complete approval workflow
-- [ ] End-to-end integration tests
+- [x] Complete approval workflow (Pip clash & Sunny weekly plans)
+- [x] End-to-end backend & frontend integration tests
 - [ ] Production backend deployment
 - [ ] Production frontend deployment
 - [ ] Multi-user isolation and security verification

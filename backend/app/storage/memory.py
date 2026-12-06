@@ -88,7 +88,7 @@ class InMemoryRunStore:
             record = self._runs.get(run_id)
             if record is None:
                 raise RunNotFoundError(f"Run {run_id!r} not found.")
-            if record.status in ("completed", "failed"):
+            if record.status in ("completed", "failed", "cancelled"):
                 if record.status == status:
                     return record.model_copy()
                 raise ApprovalConflictError(
@@ -194,7 +194,7 @@ class InMemoryRunStore:
             record = self._runs.get(run_id)
             if record is None:
                 raise RunNotFoundError(f"Run {run_id!r} not found.")
-            if record.status in ("completed", "failed"):
+            if record.status in ("completed", "failed", "cancelled"):
                 raise ApprovalConflictError(
                     f"Run {run_id!r} is already in terminal status {record.status!r}."
                 )
@@ -260,10 +260,12 @@ class InMemoryRunStore:
                     record_updates["approved_proposal_id"] = None
                     record_updates["approval_decision"] = None
                     record_updates["approval_claimed_at"] = None
-            elif event_type == "plan_saved":
+            elif event_type in ("plan_saved", "final_response_ready"):
                 record_updates["status"] = "completed"
             elif event_type == "run_failed":
                 record_updates["status"] = "failed"
+            elif event_type == "run_cancelled":
+                record_updates["status"] = "cancelled"
 
             self._runs[run_id] = record.model_copy(update=record_updates)
             subscribers = list(self._subscribers.get(run_id, ()))

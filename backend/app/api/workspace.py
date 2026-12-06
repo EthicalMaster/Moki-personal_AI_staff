@@ -12,6 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from app.agents.scheduling import TaskScheduler
 from app.api.deps import get_current_principal
 from app.security import Principal
+from app.services.notifications import NotificationService
 from app.storage.tasks import InMemoryTaskRepository
 
 router = APIRouter(tags=["workspace"])
@@ -86,6 +87,10 @@ def get_task_repository(request: Request) -> InMemoryTaskRepository:
     return request.app.state.task_repository
 
 
+def get_notification_service(request: Request) -> NotificationService | None:
+    return getattr(request.app.state, "notification_service", None)
+
+
 def _normalize_priority(raw: str | None, deadline: str | None) -> str:
     mapping = {
         "P0": "P0",
@@ -129,6 +134,7 @@ async def create_task(
     payload: CreateTaskRequest,
     principal: Principal = Depends(get_current_principal),
     repo: InMemoryTaskRepository = Depends(get_task_repository),
+    notifier: NotificationService | None = Depends(get_notification_service),
 ) -> dict[str, Any]:
     """Create a task in the shared backend repository used by Pip and Sunny."""
     task_id = f"task-{uuid4().hex[:10]}"
@@ -154,6 +160,15 @@ async def create_task(
         agent=payload.agent,
         text=f"Added task '{payload.title}'",
     )
+    if notifier is not None:
+        await notifier.notify(
+            user_id=principal.user_id,
+            notif_type="task_created",
+            title="Task created",
+            message=f"Added '{payload.title}' to your tasks.",
+            related_task_id=task_id,
+            dedupe_key=f"task_created:workspace:{task_id}",
+        )
     return {"task": task}
 
 
@@ -163,6 +178,7 @@ async def update_task(
     payload: UpdateTaskRequest,
     principal: Principal = Depends(get_current_principal),
     repo: InMemoryTaskRepository = Depends(get_task_repository),
+    notifier: NotificationService | None = Depends(get_notification_service),
 ) -> dict[str, Any]:
     """Update a task's completion status or title."""
     updates: dict[str, Any] = {"id": task_id}
@@ -193,6 +209,14 @@ async def update_task(
             agent=updated.get("agent", "task"),
             text=f"{verb} task '{updated.get('title', task_id)}'",
         )
+        if payload.status == "completed" and notifier is not None:
+            await notifier.notify(
+                user_id=principal.user_id,
+                notif_type="task_completed",
+                title="Task completed",
+                message=f"Marked '{updated.get('title', task_id)}' as done.",
+                related_task_id=task_id,
+            )
     return {"task": updated}
 
 

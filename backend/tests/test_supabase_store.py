@@ -76,7 +76,7 @@ class FakeSupabaseBackend:
                 return httpx.Response(
                     404, json={"code": "P0002", "message": f"NOT_FOUND: Run {run_id} not found."}
                 )
-            if row["status"] in ("completed", "failed"):
+            if row["status"] in ("completed", "failed", "cancelled"):
                 return httpx.Response(
                     409,
                     json={"code": "P0001", "message": f"CONFLICT: Run {run_id} is already in terminal status."},
@@ -136,10 +136,12 @@ class FakeSupabaseBackend:
                     row["approved_proposal_id"] = None
                     row["approval_decision"] = None
                     row["approval_claimed_at"] = None
-            elif event_type == "plan_saved":
+            elif event_type in ("plan_saved", "final_response_ready"):
                 row["status"] = "completed"
             elif event_type == "run_failed":
                 row["status"] = "failed"
+            elif event_type == "run_cancelled":
+                row["status"] = "cancelled"
             return httpx.Response(200, json=[event])
 
         if path == "/rest/v1/rpc/record_run_approval" and request.method == "POST":
@@ -219,6 +221,14 @@ async def test_supabase_store_persists_ordered_events_and_replays_after_restart(
     assert [e.seq for e in missed] == [2, 3]
     assert [e.type for e in missed] == ["conflict_found", "proposal_ready"]
     await store_after_restart.unsubscribe(run.run_id, subscriber)
+
+    # Verify orchestration events including final_response_ready persist and complete run.
+    orch_run = await store_after_restart.create_run(owner_id="user-a", message="Research AI")
+    await store_after_restart.append_event(orch_run.run_id, "request_understood", {"summary": "Got it"})
+    await store_after_restart.append_event(orch_run.run_id, "final_response_ready", {"answer": "Done"})
+    completed_orch = await store_after_restart.get_run(orch_run.run_id)
+    assert completed_orch is not None
+    assert completed_orch.status == "completed"
 
 
 @pytest.mark.anyio

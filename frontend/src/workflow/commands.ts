@@ -10,14 +10,14 @@ export type ParsedSlashCommand =
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/
 
 export const HELP_TEXT = [
-  'Available commands:',
-  '• /scout <question> — Research the web using Scout and return a cited report.',
-  '• /echo <instruction> — Draft, rewrite, summarise, or adjust tone with Echo.',
-  '• /pip <task> — Schedule or check a task with Pip.',
-  '• /sunny [YYYY-MM-DD] — Generate a weekly plan proposal with Sunny.',
-  '• /help — Show this command list.',
+  'Just tell Moki what you need in natural language — Moki automatically coordinates Scout, Echo, Pip, and Sunny for you.',
   '',
-  'You can also send a normal message without a slash to use Moki’s default scheduling flow.',
+  'Optional direct slash commands (still supported):',
+  '• `/scout <question>` — Research the web directly with Scout.',
+  '• `/echo <instruction>` — Draft or rewrite text directly with Echo.',
+  '• `/pip <task>` — Schedule or check a task directly with Pip.',
+  '• `/sunny [YYYY-MM-DD]` — Generate a weekly plan proposal directly with Sunny.',
+  '• `/help` — Show this command list.',
 ].join('\n')
 
 export function parseSlashCommand(input: string): ParsedSlashCommand {

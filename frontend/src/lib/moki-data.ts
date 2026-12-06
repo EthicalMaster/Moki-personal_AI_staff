@@ -138,8 +138,8 @@ export type ActivityItem = {
 }
 
 export const suggestedPrompts = [
-  '/sunny',
-  '/scout What are the best practices for weekly time blocking?',
-  '/pip Schedule a 1-hour project review tomorrow at 10 AM',
-  '/echo Write a polite status update email for my team',
+  'Research the best AI agent frameworks and email a summary to my team',
+  'Help me organise my assignments this week',
+  'Schedule a 1-hour project review tomorrow at 10 AM',
+  'Draft a warm, concise weekly status update for my manager',
 ]

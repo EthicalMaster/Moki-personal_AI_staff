@@ -5,7 +5,14 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-RunStatus = Literal["queued", "running", "awaiting_approval", "completed", "failed"]
+RunStatus = Literal[
+    "queued",
+    "running",
+    "awaiting_approval",
+    "completed",
+    "failed",
+    "cancelled",
+]
 
 ApprovalDecision = Literal["approve", "reject"]
 
@@ -16,9 +23,23 @@ EventType = Literal[
     "plan_saved",
     "run_failed",
     "needs_clarification",
+    "request_understood",
+    "execution_plan_created",
+    "delegation_started",
+    "specialist_started",
+    "specialist_completed",
+    "specialist_failed",
+    "review_started",
+    "review_passed",
+    "revision_requested",
+    "final_response_ready",
+    "notification_created",
+    "run_cancelled",
 ]
 
-TERMINAL_RUN_STATUSES: frozenset[RunStatus] = frozenset({"awaiting_approval", "completed", "failed"})
+TERMINAL_RUN_STATUSES: frozenset[RunStatus] = frozenset(
+    {"awaiting_approval", "completed", "failed", "cancelled"}
+)
 
 
 class CreateRunRequest(BaseModel):
@@ -83,6 +104,14 @@ class ApprovalResponse(BaseModel):
     decision: ApprovalDecision
     status: RunStatus
     idempotent_replay: bool = False
+
+
+class CancelRunResponse(BaseModel):
+    """Response returned when a run is cancelled."""
+
+    run_id: str
+    status: RunStatus
+    cancelled: bool
 
 
 class RunEvent(BaseModel):

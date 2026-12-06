@@ -1,3 +1,4 @@
+import { getActiveAuthHeaders, isLocalDevAuthEnabled } from '@/lib/auth'
 import type {
   AgentExecuteRequest,
   AgentExecuteResponse,
@@ -9,11 +10,14 @@ import type {
   BackendMemory,
   BackendRoutine,
   BackendTask,
+  CancelRunResponse,
   CreateRunRequest,
   CreateRunResponse,
   ErrorResponse,
   EventType,
   MemoryCategory,
+  NotificationItem,
+  NotificationListResponse,
   RunEvent,
   SunnyApprovalResponse,
   SunnyWeeklyPlanResponse,
@@ -26,7 +30,20 @@ const VALID_EVENT_TYPES: ReadonlySet<EventType> = new Set([
   'proposal_ready',
   'plan_saved',
   'run_failed',
-  'needs_clarification',])
+  'needs_clarification',
+  'request_understood',
+  'execution_plan_created',
+  'delegation_started',
+  'specialist_started',
+  'specialist_completed',
+  'specialist_failed',
+  'review_started',
+  'review_passed',
+  'revision_requested',
+  'final_response_ready',
+  'notification_created',
+  'run_cancelled',
+])
 
 export class WorkflowConfigError extends Error {
   constructor(message: string) {
@@ -70,23 +87,18 @@ function getApiBaseUrl(): string {
 }
 
 function getAuthHeaders(): Record<string, string> {
-  const isDevelopment = process.env.NODE_ENV === 'development'
-  const localDevAuthEnabled = process.env.NEXT_PUBLIC_ENABLE_LOCAL_DEV_AUTH === 'true'
-
-  if (!isDevelopment || !localDevAuthEnabled) {
-    return {}
+  const activeHeaders = getActiveAuthHeaders()
+  if (activeHeaders.Authorization) {
+    return activeHeaders
   }
 
-  const devUserId = process.env.NEXT_PUBLIC_DEV_USER_ID?.trim() ?? ''
-  if (!devUserId) {
+  if (isLocalDevAuthEnabled()) {
     throw new WorkflowConfigError(
-      'Local development authentication is enabled (NEXT_PUBLIC_ENABLE_LOCAL_DEV_AUTH=true), but NEXT_PUBLIC_DEV_USER_ID is missing. Set NEXT_PUBLIC_DEV_USER_ID in frontend/.env.local.',
+      'Local development authentication is enabled (NEXT_PUBLIC_ENABLE_LOCAL_DEV_AUTH=true), but NEXT_PUBLIC_DEV_USER_ID is missing. Sign in on /login or set NEXT_PUBLIC_DEV_USER_ID in frontend/.env.local.',
     )
   }
 
-  return {
-    Authorization: `Bearer dev:${devUserId}`,
-  }
+  return {}
 }
 
 function isErrorResponse(value: unknown): value is ErrorResponse {
@@ -148,6 +160,7 @@ export async function createRun(
 
   return (await response.json()) as CreateRunResponse
 }
+
 export async function replyToRun(
   runId: string,
   message: string,
@@ -207,6 +220,32 @@ export async function approveProposal(
   }
 
   return (await response.json()) as ApprovalResponse
+}
+
+export async function cancelRun(
+  runId: string,
+  options: CreateRunOptions = {},
+): Promise<CancelRunResponse> {
+  const baseUrl = getApiBaseUrl()
+  const authHeaders = getAuthHeaders()
+
+  const response = await fetch(
+    `${baseUrl}/runs/${encodeURIComponent(runId)}/cancel`,
+    {
+      method: 'POST',
+      headers: {
+        Accept: 'application/json',
+        ...authHeaders,
+      },
+      signal: options.signal,
+    },
+  )
+
+  if (!response.ok) {
+    throw await parseErrorResponse(response)
+  }
+
+  return (await response.json()) as CancelRunResponse
 }
 
 export async function executeAgent(
@@ -472,6 +511,121 @@ export async function deleteWorkspaceMemory(memoryId: string): Promise<void> {
     throw await parseErrorResponse(response)
   }
 }
+
+export async function fetchNotifications(
+  options: CreateRunOptions & { unreadOnly?: boolean; limit?: number } = {},
+): Promise<NotificationListResponse> {
+  const baseUrl = getApiBaseUrl()
+  const authHeaders = getAuthHeaders()
+  const params = new URLSearchParams()
+  if (options.unreadOnly) params.set('unread_only', 'true')
+  if (options.limit) params.set('limit', String(options.limit))
+  const qs = params.toString()
+
+  const response = await fetch(`${baseUrl}/notifications${qs ? `?${qs}` : ''}`, {
+    method: 'GET',
+    headers: {
+      Accept: 'application/json',
+      ...authHeaders,
+    },
+    signal: options.signal,
+  })
+
+  if (!response.ok) {
+    throw await parseErrorResponse(response)
+  }
+
+  return (await response.json()) as NotificationListResponse
+}
+
+export async function fetchUnreadNotificationCount(
+  options: CreateRunOptions = {},
+): Promise<number> {
+  const baseUrl = getApiBaseUrl()
+  const authHeaders = getAuthHeaders()
+
+  const response = await fetch(`${baseUrl}/notifications/unread-count`, {
+    method: 'GET',
+    headers: {
+      Accept: 'application/json',
+      ...authHeaders,
+    },
+    signal: options.signal,
+  })
+
+  if (!response.ok) {
+    throw await parseErrorResponse(response)
+  }
+
+  const data = (await response.json()) as { unread_count: number }
+  return data.unread_count
+}
+
+export async function markNotificationRead(
+  notificationId: string,
+): Promise<NotificationItem> {
+  const baseUrl = getApiBaseUrl()
+  const authHeaders = getAuthHeaders()
+
+  const response = await fetch(
+    `${baseUrl}/notifications/${encodeURIComponent(notificationId)}/read`,
+    {
+      method: 'POST',
+      headers: {
+        Accept: 'application/json',
+        ...authHeaders,
+      },
+    },
+  )
+
+  if (!response.ok) {
+    throw await parseErrorResponse(response)
+  }
+
+  const data = (await response.json()) as { notification: NotificationItem }
+  return data.notification
+}
+
+export async function markAllNotificationsRead(): Promise<number> {
+  const baseUrl = getApiBaseUrl()
+  const authHeaders = getAuthHeaders()
+
+  const response = await fetch(`${baseUrl}/notifications/read-all`, {
+    method: 'POST',
+    headers: {
+      Accept: 'application/json',
+      ...authHeaders,
+    },
+  })
+
+  if (!response.ok) {
+    throw await parseErrorResponse(response)
+  }
+
+  const data = (await response.json()) as { updated_count: number }
+  return data.updated_count
+}
+
+export async function deleteNotification(notificationId: string): Promise<void> {
+  const baseUrl = getApiBaseUrl()
+  const authHeaders = getAuthHeaders()
+
+  const response = await fetch(
+    `${baseUrl}/notifications/${encodeURIComponent(notificationId)}`,
+    {
+      method: 'DELETE',
+      headers: {
+        Accept: 'application/json',
+        ...authHeaders,
+      },
+    },
+  )
+
+  if (!response.ok) {
+    throw await parseErrorResponse(response)
+  }
+}
+
 function isRunEvent(value: unknown): value is RunEvent {
   if (!value || typeof value !== 'object') return false
   const record = value as Record<string, unknown>
@@ -603,7 +757,6 @@ export async function streamRunEvents(
   }
 
   const drainCompleteLines = () => {
-    // Normalize standalone \r to \n only when not followed by more data, or split on \r\n and \n.
     let newlineIndex = buffer.search(/\r\n|\n/)
     while (newlineIndex !== -1) {
       const line = buffer.slice(0, newlineIndex)

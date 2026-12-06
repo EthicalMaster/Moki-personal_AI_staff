@@ -35,7 +35,7 @@ export function SiteHeader() {
 
         <div className="hidden items-center gap-2 md:flex">
           <Link
-            href="/app"
+            href="/login"
             className="rounded-full px-4 py-2.5 text-[15px] font-medium text-plum transition-colors hover:bg-plum/5"
           >
             Sign In
@@ -76,7 +76,7 @@ export function SiteHeader() {
             ))}
           </ul>
           <div className="mt-4 grid grid-cols-2 gap-2">
-            <Link href="/app" className="rounded-full border border-border px-4 py-3 text-center font-medium text-plum">
+            <Link href="/login" className="rounded-full border border-border px-4 py-3 text-center font-medium text-plum">
               Sign In
             </Link>
             <Link href="/app" className="rounded-full bg-plum px-4 py-3 text-center font-semibold text-ivory">
