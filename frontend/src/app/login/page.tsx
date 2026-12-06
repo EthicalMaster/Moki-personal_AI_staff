@@ -58,6 +58,11 @@ export default function LoginPage() {
   const googleClientId = getGoogleClientId()
 
   useEffect(() => {
+    if (typeof window !== 'undefined') {
+      const params = new URLSearchParams(window.location.search)
+      const callbackError = params.get('error')
+      if (callbackError) setError(callbackError)
+    }
     const unsub = subscribeAuth(setUser)
     void initializeAuthSession().then(setUser)
     return unsub

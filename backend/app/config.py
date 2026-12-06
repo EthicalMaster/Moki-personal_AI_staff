@@ -59,4 +59,11 @@ class Settings(BaseSettings):
                 )
         if any(origin.strip() == "*" for origin in self.cors_origins):
             raise ValueError("Wildcard CORS origin '*' is not permitted.")
+        if self.supabase_secret_key is not None:
+            secret_val = self.supabase_secret_key.get_secret_value().strip()
+            if secret_val.startswith("sb_publishable_"):
+                raise ValueError(
+                    "SUPABASE_SECRET_KEY cannot be a publishable key (sb_publishable_...). "
+                    "Use your Supabase Secret key (sb_secret_... or service_role JWT) from Supabase Settings -> API."
+                )
         return self

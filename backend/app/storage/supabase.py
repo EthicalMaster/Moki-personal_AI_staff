@@ -63,11 +63,15 @@ class SupabaseRunStore:
         self._max_buffer_size = max_buffer_size
         self._owns_client = client is None
 
+        default_headers = {
+            "apikey": secret,
+            "Content-Type": "application/json",
+        }
+        if secret.count(".") == 2:
+            default_headers["Authorization"] = f"Bearer {secret}"
+
         self._client = client or httpx.AsyncClient(
-            headers={
-                "apikey": secret,
-                "Content-Type": "application/json",
-            },
+            headers=default_headers,
             timeout=15.0,
         )
 

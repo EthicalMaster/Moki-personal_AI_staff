@@ -49,12 +49,56 @@ class ProfileResponse(BaseModel):
     profile: UserProfileRecord
 
 
+class AuthMeResponse(BaseModel):
+    authenticated: bool = True
+    user_id: str
+    email: str | None = None
+    display_name: str | None = None
+    provider: str | None = None
+    storage_backend: str
+
+
 def get_profile_store(request: Request) -> ProfileStore:
     return request.app.state.profile_store
 
 
 def get_onboarding_engine(request: Request) -> OnboardingEngine:
     return request.app.state.onboarding_engine
+
+
+async def _seed_display_name_if_missing(
+    principal: Principal,
+    store: ProfileStore,
+) -> None:
+    if not principal.display_name:
+        return
+    existing = await store.get_or_create_profile(principal.user_id)
+    if not existing.display_name:
+        await store.save_profile(
+            existing.model_copy(update={"display_name": principal.display_name})
+        )
+
+
+@router.get(
+    "/auth/me",
+    response_model=AuthMeResponse,
+    responses={401: {"model": ErrorResponse}, 503: {"model": ErrorResponse}},
+)
+async def get_auth_me(
+    request: Request,
+    principal: Principal = Depends(get_current_principal),
+) -> AuthMeResponse:
+    """Verify caller credentials against the backend verifier and return safe identity metadata."""
+    settings = getattr(request.app.state, "settings", None)
+    storage_backend = getattr(settings, "storage_backend", "unknown")
+    return AuthMeResponse(
+        authenticated=True,
+        user_id=principal.user_id,
+        email=principal.email,
+        display_name=principal.display_name,
+        provider=principal.provider,
+        storage_backend=str(storage_backend),
+    )
 
 
 @router.get(
@@ -67,6 +111,7 @@ async def get_profile(
     store: ProfileStore = Depends(get_profile_store),
 ) -> ProfileResponse:
     """Return the authenticated user's profile and agent preferences."""
+    await _seed_display_name_if_missing(principal, store)
     profile = await store.get_or_create_profile(principal.user_id)
     return ProfileResponse(profile=profile)
 
@@ -115,9 +160,11 @@ async def update_profile(
 )
 async def get_onboarding_state(
     principal: Principal = Depends(get_current_principal),
+    store: ProfileStore = Depends(get_profile_store),
     engine: OnboardingEngine = Depends(get_onboarding_engine),
 ) -> OnboardingStepResponse:
     """Return the caller's current adaptive onboarding step and profile."""
+    await _seed_display_name_if_missing(principal, store)
     return await engine.get_state(principal.user_id)
 
 

@@ -314,7 +314,7 @@ export async function signInWithGoogle(): Promise<void> {
     )
   }
   const redirectTo =
-    typeof window !== 'undefined' ? `${window.location.origin}/app` : undefined
+    typeof window !== 'undefined' ? `${window.location.origin}/auth/callback` : undefined
   const { error } = await supabase.auth.signInWithOAuth({
     provider: 'google',
     options: { redirectTo },

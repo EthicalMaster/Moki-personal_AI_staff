@@ -23,6 +23,9 @@ class Principal(BaseModel, frozen=True):
     """Authenticated caller identity used for ownership checks."""
 
     user_id: str
+    email: str | None = None
+    display_name: str | None = None
+    provider: str | None = None
 
 
 class TokenVerifier(Protocol):
@@ -62,7 +65,7 @@ class SupabaseTokenVerifier:
             raise ValueError("SUPABASE_SECRET_KEY must not be blank.")
         self._transport = transport
         self._cache_ttl = max(0.0, cache_ttl_seconds)
-        self._cache: dict[str, tuple[str, float]] = {}
+        self._cache: dict[str, tuple[Principal, float]] = {}
 
     def verify_request(self, request: Request) -> Principal:
         raise HTTPException(
@@ -88,9 +91,9 @@ class SupabaseTokenVerifier:
         now = time.monotonic()
         cached = self._cache.get(token)
         if cached is not None:
-            cached_uid, expires_at = cached
+            cached_principal, expires_at = cached
             if now < expires_at:
-                return Principal(user_id=cached_uid)
+                return cached_principal
             self._cache.pop(token, None)
 
         kwargs: dict[str, object] = {"timeout": 10.0}
@@ -136,9 +139,36 @@ class SupabaseTokenVerifier:
                 detail="Authenticated user identity missing.",
             )
         user_id = _validate_user_id(raw_id)
+
+        email: str | None = None
+        display_name: str | None = None
+        provider: str | None = None
+        if isinstance(data, dict):
+            raw_email = data.get("email")
+            if isinstance(raw_email, str) and raw_email.strip():
+                email = raw_email.strip()
+            meta = data.get("user_metadata")
+            if isinstance(meta, dict):
+                for key in ("full_name", "name"):
+                    val = meta.get(key)
+                    if isinstance(val, str) and val.strip():
+                        display_name = val.strip()[:120]
+                        break
+            app_meta = data.get("app_metadata")
+            if isinstance(app_meta, dict):
+                raw_provider = app_meta.get("provider")
+                if isinstance(raw_provider, str) and raw_provider.strip():
+                    provider = raw_provider.strip()
+
+        principal = Principal(
+            user_id=user_id,
+            email=email,
+            display_name=display_name,
+            provider=provider,
+        )
         if self._cache_ttl > 0:
-            self._cache[token] = (user_id, now + self._cache_ttl)
-        return Principal(user_id=user_id)
+            self._cache[token] = (principal, now + self._cache_ttl)
+        return principal
 
 
 class LocalDevTokenVerifier:

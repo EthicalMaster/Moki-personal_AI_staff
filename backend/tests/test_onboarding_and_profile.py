@@ -302,3 +302,50 @@ def test_profile_preferences_reach_echo_scout_and_sunny_and_task_completed_at(
         )
         assert done_resp.status_code == 200
         assert done_resp.json()["task"]["completed_at"] is not None
+
+
+def test_supabase_token_verifier_seeds_google_profile_and_auth_me() -> None:
+    from app.security import SupabaseTokenVerifier
+    from app.storage.memory import InMemoryRunStore
+
+    def auth_transport(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/auth/v1/user"
+        return httpx.Response(
+            200,
+            json={
+                "id": "google-user-uuid-123",
+                "email": "alex@gmail.com",
+                "user_metadata": {"full_name": "Alex Rivera"},
+                "app_metadata": {"provider": "google"},
+            },
+        )
+
+    verifier = SupabaseTokenVerifier(
+        supabase_url="https://example.supabase.co",
+        supabase_secret_key="sb_secret_test",
+        transport=httpx.MockTransport(auth_transport),
+    )
+
+    app = create_app(
+        settings=Settings(_env_file=None, app_env="test", storage_backend="memory", allow_local_dev_auth=False),
+        store=InMemoryRunStore(),
+        verifier=verifier,
+    )
+
+    with TestClient(app) as client:
+        headers = {"Authorization": "Bearer real-supabase-google-jwt"}
+        me = client.get("/auth/me", headers=headers)
+        assert me.status_code == 200
+        assert me.json()["user_id"] == "google-user-uuid-123"
+        assert me.json()["email"] == "alex@gmail.com"
+        assert me.json()["display_name"] == "Alex Rivera"
+        assert me.json()["provider"] == "google"
+
+        step = client.get("/onboarding/state", headers=headers)
+        assert step.status_code == 200
+        assert step.json()["profile"]["display_name"] == "Alex Rivera"
+
+        # Custom edited display_name must not be overwritten later
+        patched = client.patch("/profile", json={"display_name": "Alex R."}, headers=headers)
+        assert patched.status_code == 200
+        assert client.get("/profile", headers=headers).json()["profile"]["display_name"] == "Alex R."

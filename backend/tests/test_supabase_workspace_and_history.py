@@ -285,3 +285,47 @@ def test_supabase_run_store_list_runs_queries_owner_scope() -> None:
         await http_client.aclose()
 
     asyncio.run(_run())
+
+
+def test_settings_rejects_publishable_key_in_supabase_secret_key() -> None:
+    with pytest.raises(ValueError, match="sb_publishable"):
+        Settings(
+            _env_file=None,
+            app_env="local",
+            storage_backend="supabase",
+            supabase_url="https://example.supabase.co",
+            supabase_secret_key=SecretStr("sb_publishable_wrong_key"),
+        )
+
+
+def test_unhandled_500_preserves_cors_allow_origin_for_allowed_origin() -> None:
+    from app.main import create_app
+    from app.security import Principal
+
+    class BrokenVerifier:
+        def verify_request(self, request: Any) -> Principal:
+            return Principal(user_id="u-cors")
+
+    def failing_pg(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(401, json={"message": "permission denied"})
+
+    repo = SupabaseTaskRepository(
+        supabase_url="https://example.supabase.co",
+        supabase_secret_key="sb_secret_test",
+        client=httpx.AsyncClient(transport=httpx.MockTransport(failing_pg)),
+    )
+    app = create_app(
+        settings=Settings(
+            _env_file=None,
+            app_env="test",
+            storage_backend="memory",
+            allow_local_dev_auth=False,
+            cors_origins=["http://localhost:3000"],
+        ),
+        verifier=BrokenVerifier(),
+        task_repository=repo,
+    )
+    client = TestClient(app, raise_server_exceptions=False)
+    resp = client.get("/workspace/state", headers={"Origin": "http://localhost:3000"})
+    assert resp.status_code == 500
+    assert resp.headers.get("access-control-allow-origin") == "http://localhost:3000"

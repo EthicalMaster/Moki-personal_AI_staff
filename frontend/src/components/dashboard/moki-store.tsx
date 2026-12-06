@@ -580,6 +580,7 @@ export function MokiProvider({ children }: { children: React.ReactNode }) {
   messagesRef.current = messages
 
   const activeStreamRef = useRef<AbortController | null>(null)
+  const lastSyncedAuthKeyRef = useRef<string | null>(null)
   const pendingClarificationRef = useRef<{
     runId: string
     mokiMsgId: string
@@ -769,6 +770,8 @@ export function MokiProvider({ children }: { children: React.ReactNode }) {
     })
     void initializeAuthSession().then((user) => {
       if (!active) return
+      const authKey = user ? `${user.id}:${user.accessToken ? 'jwt' : 'dev'}` : 'anon'
+      lastSyncedAuthKeyRef.current = authKey
       setAuthUser(user)
       setAuthLoading(false)
       void refreshWorkspace()
@@ -799,6 +802,29 @@ export function MokiProvider({ children }: { children: React.ReactNode }) {
       inFlightRef.current = false
     }
   }, [refreshWorkspace, refreshNotifications, refreshProfile, loadChatHistory])
+
+  useEffect(() => {
+    if (authLoading) return
+    const authKey = authUser
+      ? `${authUser.id}:${authUser.accessToken ? 'jwt' : 'dev'}`
+      : 'anon'
+    if (lastSyncedAuthKeyRef.current === authKey) return
+    lastSyncedAuthKeyRef.current = authKey
+
+    setMessages([])
+    pendingClarificationRef.current = null
+    void refreshWorkspace()
+    void refreshNotifications()
+    void refreshProfile()
+    void loadChatHistory()
+  }, [
+    authLoading,
+    authUser,
+    refreshWorkspace,
+    refreshNotifications,
+    refreshProfile,
+    loadChatHistory,
+  ])
 
   const signOut = useCallback(async () => {
     await signOutAuth()

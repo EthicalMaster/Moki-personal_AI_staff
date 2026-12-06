@@ -370,7 +370,7 @@ def create_app(
 
     @app.exception_handler(Exception)
     async def handle_unexpected_error(
-        _: Request,
+        request: Request,
         exc: Exception,
     ) -> JSONResponse:
         logger.exception(
@@ -385,9 +385,16 @@ def create_app(
             )
         )
 
+        headers: dict[str, str] = {}
+        origin = request.headers.get("origin")
+        if origin and origin in resolved_settings.cors_origins:
+            headers["Access-Control-Allow-Origin"] = origin
+            headers["Vary"] = "Origin"
+
         return JSONResponse(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             content=body.model_dump(),
+            headers=headers,
         )
 
     @app.get("/health", tags=["system"])

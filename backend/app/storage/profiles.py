@@ -85,11 +85,14 @@ class SupabaseProfileStore:
 
         self._rest_url = f"{base_url}/rest/v1"
         self._owns_client = client is None
+        default_headers = {
+            "apikey": secret,
+            "Content-Type": "application/json",
+        }
+        if secret.count(".") == 2:
+            default_headers["Authorization"] = f"Bearer {secret}"
         self._client = client or httpx.AsyncClient(
-            headers={
-                "apikey": secret,
-                "Content-Type": "application/json",
-            },
+            headers=default_headers,
             timeout=15.0,
         )
 

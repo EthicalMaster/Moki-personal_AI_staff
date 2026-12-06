@@ -105,7 +105,7 @@ The frontend is being developed as a unified productivity workspace.
 The current frontend includes:
 
 - Public landing page (`/`)
-- Integrated login & sign-up page (`/login`) supporting Email/Password, Google Sign-In / Supabase Auth, and Local Dev Workspace mode
+- Integrated login & sign-up page (`/login`) and OAuth PKCE callback (`/auth/callback`) supporting Email/Password, Google Sign-In / Supabase Auth, and Local Dev Workspace mode
 - MOKI dashboard (`/app`):
   - **Adaptive conversational onboarding** guided by the animated 3D clay `MokiCompanion` (one question at a time with branching paths, quick-select chips, Back/Skip/Resume, and live specialist tuning)
   - **Profile & Crew Preferences modal** to edit user context, per-agent preferences (`Moki`, `Scout`, `Echo`, `Pip`, `Sunny`), and integration readiness flags
@@ -192,6 +192,7 @@ The FastAPI backend exposes authenticated, owner-scoped endpoints:
 - `POST /agents/execute` — Direct specialist execution for `/scout` and `/echo`.
 - `POST /sunny/weekly-plan` & `POST /sunny/weekly-plan/{id}/approval` — Weekly plan proposals and approvals.
 - `GET /workspace/state`, `/tasks`, `/routines`, `/memories` — Persistent workspace CRUD endpoints.
+- `GET /auth/me` — Verify authenticated caller identity and active storage mode.
 - `GET` / `PATCH /profile` & `GET /onboarding/state`, `POST /onboarding/{answer,back,skip,restart,resume}` — User profile, adaptive onboarding, and specialist preference APIs.
 - `GET /notifications`, `GET /notifications/unread-count`, `POST /notifications/{id}/read`, `POST /notifications/read-all`, `DELETE /notifications/{id}` — Persistent user-scoped notifications.
 - `GET /health` — Check backend health.
