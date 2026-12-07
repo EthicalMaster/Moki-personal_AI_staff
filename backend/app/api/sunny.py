@@ -10,6 +10,13 @@ from pydantic import BaseModel, ConfigDict, Field
 from app.api.deps import get_current_principal
 from app.orchestration.sunny_runner import SunnyRunner
 from app.security import Principal
+from app.services.gmail_service import (
+    GmailAuthorizationError,
+    GmailError,
+    GmailNotConfiguredError,
+    GmailNoticeService,
+    GmailSyncError,
+)
 from app.services.org_mail import validate_organizational_email
 from app.storage.interfaces import ProfileStore
 
@@ -47,6 +54,7 @@ class ProposeOrgScheduleRequest(BaseModel):
     messages: list[OrgEmailMessageInput] = Field(default_factory=list, max_length=20)
     ics_or_notice_text: str = Field(default="", max_length=12000)
     start_date: date | None = None
+    horizon_days: int = Field(default=14, ge=1, le=31)
 
 
 def get_sunny_runner(request: Request) -> SunnyRunner:
@@ -56,6 +64,10 @@ def get_sunny_runner(request: Request) -> SunnyRunner:
 
 def get_profile_store(request: Request) -> ProfileStore:
     return request.app.state.profile_store
+
+
+def get_gmail_service(request: Request) -> GmailNoticeService | None:
+    return getattr(request.app.state, "gmail_service", None)
 
 
 @router.post(
@@ -175,9 +187,194 @@ async def propose_schedule_from_org_email(
             messages=[m.model_dump() for m in payload.messages],
             ics_or_notice_text=payload.ics_or_notice_text,
             start_date=payload.start_date,
+            horizon_days=payload.horizon_days,
         )
     except ValueError as exc:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=str(exc),
         ) from exc
+
+
+@router.get("/gmail/status")
+async def get_gmail_oauth_status(
+    principal: Principal = Depends(get_current_principal),
+    profile_store: ProfileStore = Depends(get_profile_store),
+    gmail: GmailNoticeService | None = Depends(get_gmail_service),
+) -> dict[str, Any]:
+    """Report read-only Gmail OAuth configuration, consent state, and last incremental historyId."""
+    profile = await profile_store.get_or_create_profile(principal.user_id)
+    perms = profile.integration_permissions
+    oauth_configured = bool(gmail and gmail.is_configured())
+    missing_env = gmail.missing_config_details() if gmail else [
+        "GOOGLE_OAUTH_CLIENT_ID",
+        "GOOGLE_OAUTH_CLIENT_SECRET",
+        "GOOGLE_GMAIL_REDIRECT_URI",
+    ]
+    has_token = await gmail.has_active_token(principal.user_id) if gmail else False
+    return {
+        "oauth_configured": oauth_configured,
+        "missing_config": missing_env,
+        "scope_required": "https://www.googleapis.com/auth/gmail.readonly",
+        "work_email": perms.work_email,
+        "work_email_kind": perms.work_email_kind,
+        "gmail_oauth_connected": bool(perms.gmail_oauth_connected and has_token),
+        "gmail_oauth_email": perms.gmail_oauth_email,
+        "last_history_id": perms.gmail_last_history_id,
+        "last_synced_at": perms.gmail_last_synced_at.isoformat() if perms.gmail_last_synced_at else None,
+        "sign_in_grants_gmail": False,
+    }
+
+
+@router.get("/gmail/oauth/start")
+async def start_gmail_oauth(
+    principal: Principal = Depends(get_current_principal),
+    profile_store: ProfileStore = Depends(get_profile_store),
+    gmail: GmailNoticeService | None = Depends(get_gmail_service),
+) -> dict[str, Any]:
+    """Generate a strictly scoped read-only Google Gmail OAuth consent URL."""
+    if gmail is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Gmail OAuth service is unavailable.",
+        )
+    profile = await profile_store.get_or_create_profile(principal.user_id)
+    work_email = profile.integration_permissions.work_email
+    if not work_email:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Connect your student (.edu/.ac) or organizational email first before authorizing Gmail read-only access.",
+        )
+    try:
+        auth_url, state = await gmail.create_authorization_url(
+            user_id=principal.user_id,
+            work_email=work_email,
+        )
+    except GmailNotConfiguredError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(exc),
+        ) from exc
+
+    return {
+        "authorization_url": auth_url,
+        "state": state,
+        "scope": "https://www.googleapis.com/auth/gmail.readonly",
+    }
+
+
+@router.get("/gmail/oauth/callback")
+async def complete_gmail_oauth(
+    code: str,
+    state: str,
+    profile_store: ProfileStore = Depends(get_profile_store),
+    gmail: GmailNoticeService | None = Depends(get_gmail_service),
+) -> dict[str, Any]:
+    """Handle Google OAuth callback and persist scoped read-only connection metadata."""
+    if gmail is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Gmail OAuth service is unavailable.",
+        )
+    try:
+        user_id, bundle = await gmail.complete_oauth_callback(code=code, state=state)
+    except GmailNotConfiguredError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except (GmailAuthorizationError, ValueError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(exc),
+        ) from exc
+    except GmailSyncError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=str(exc),
+        ) from exc
+
+    profile = await profile_store.get_or_create_profile(user_id)
+    perms = profile.integration_permissions.model_copy(
+        update={
+            "gmail_oauth_connected": True,
+            "gmail_oauth_email": bundle.email,
+            "gmail_oauth_scope": bundle.scope,
+        }
+    )
+    await profile_store.save_profile(profile.model_copy(update={"integration_permissions": perms}))
+    return {
+        "connected": True,
+        "email": bundle.email,
+        "scope": bundle.scope,
+    }
+
+
+@router.post("/gmail/sync", status_code=status.HTTP_200_OK)
+async def sync_gmail_notices(
+    principal: Principal = Depends(get_current_principal),
+    profile_store: ProfileStore = Depends(get_profile_store),
+    sunny: SunnyRunner = Depends(get_sunny_runner),
+    gmail: GmailNoticeService | None = Depends(get_gmail_service),
+) -> dict[str, Any]:
+    """Incrementally sync institutional Gmail notices and build a 14-day Sunny+Pip proposal."""
+    if gmail is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Gmail notice sync service is unavailable.",
+        )
+    profile = await profile_store.get_or_create_profile(principal.user_id)
+    perms = profile.integration_permissions
+    if not perms.work_email:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Connect a verified student or organizational email first.",
+        )
+
+    try:
+        notices, latest_history_id, sync_mode = await gmail.fetch_incremental_notices(
+            user_id=principal.user_id,
+            last_history_id=perms.gmail_last_history_id,
+        )
+    except GmailNotConfiguredError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except GmailAuthorizationError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail=str(exc),
+        ) from exc
+    except GmailError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Gmail sync unavailable right now: {exc}. Existing workspace schedule was preserved.",
+        ) from exc
+
+    updated_perms = perms.model_copy(
+        update={
+            "gmail_last_history_id": latest_history_id or perms.gmail_last_history_id,
+            "gmail_last_synced_at": datetime.now(UTC),
+        }
+    )
+    await profile_store.save_profile(
+        profile.model_copy(update={"integration_permissions": updated_perms})
+    )
+
+    proposal = await sunny.create_org_email_proposal(
+        owner_id=principal.user_id,
+        messages=notices,
+        horizon_days=14,
+    )
+    return {
+        "sync_mode": sync_mode,
+        "fetched_notices_count": len(notices),
+        "last_history_id": updated_perms.gmail_last_history_id,
+        "proposal": proposal,
+    }

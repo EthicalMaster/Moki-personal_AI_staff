@@ -192,19 +192,19 @@ The FastAPI backend exposes authenticated, owner-scoped endpoints:
 - `POST /runs/{id}/approval` — Approve or reject a pending Pip or Sunny proposal idempotently.
 - `POST /runs/{id}/cancel` — Cancel an active run.
 - `POST /agents/execute` — Direct specialist execution for `/scout`, `/echo`, and `/sage` (HTTP `403` when Sage is locked).
-- `POST /sunny/weekly-plan` & `POST /sunny/weekly-plan/{id}/approval` — Weekly plan proposals and approvals.
-- `GET /progression/state`, `POST /focus/{start,id/complete,id/abandon,spin}`, `POST /progression/{daily-target/claim,unlock,unlock-sage}`, `PATCH /progression/equip`, `POST /referrals/{apply,claim}` — Focus Arena, Moki Coins, Studio unlocks/equips, Sage gating, and Refer-a-Friend endpoints.
-- `GET /workspace/state`, `/tasks`, `/routines`, `/memories` — Persistent workspace CRUD endpoints.
+- `POST /sunny/weekly-plan`, `POST /sunny/weekly-plan/{id}/approval`, `POST /sunny/org-email/{connect,propose}`, & `/sunny/gmail/{status,oauth/start,oauth/callback,sync}` — Weekly/14-day collaborative Sunny+Pip planning, institutional email filtering, and optional read-only Gmail notice sync.
+- `GET /progression/state`, `POST /focus/{start,id/complete,id/abandon,spin}`, `POST /progression/{daily-target/claim,weekly-challenge/claim,unlock,unlock-sage}`, `PATCH /progression/equip`, `POST /referrals/{apply,claim}` — Focus Arena, Moki Coins, Weekly Challenges, Milestones, Studio unlocks/equips, Sage gating, and Refer-a-Friend endpoints.
+- `GET /workspace/state`, `/tasks`, `/routines`, `/memories`, `POST /memories/knowledge/upload`, `PATCH /memories/{id}` — Persistent workspace CRUD & 4-category Memory Centre endpoints.
 - `GET /auth/me` — Verify authenticated caller identity and active storage mode.
 - `GET` / `PATCH /profile` & `GET /onboarding/state`, `POST /onboarding/{answer,back,skip,restart,resume}` — User profile, adaptive onboarding, and specialist preference APIs.
 - `GET /notifications`, `GET /notifications/unread-count`, `POST /notifications/{id}/read`, `POST /notifications/read-all`, `DELETE /notifications/{id}` — Persistent user-scoped notifications.
 - `GET /health` — Check backend health.
 
 The SSE event protocol supports:
-- Orchestration lifecycle: `request_understood`, `execution_plan_created`, `delegation_started`, `specialist_started`, `specialist_completed`, `specialist_failed`, `review_started`, `review_passed`, `revision_requested`, `final_response_ready`, `notification_created`, `run_cancelled`
+- Orchestration lifecycle: `request_understood`, `context_retrieved`, `execution_plan_created`, `delegation_started`, `specialist_started`, `specialist_completed`, `specialist_failed`, `review_started`, `review_passed`, `revision_requested`, `waiting_for_approval`, `applying_changes`, `partially_completed`, `final_response_ready`, `notification_created`, `run_cancelled`
 - Scheduling & approvals: `change_understood`, `conflict_found`, `proposal_ready`, `plan_saved`, `needs_clarification`, `run_failed`
 
-**Storage note:** When `STORAGE_BACKEND=supabase`, runs, events, notifications, user profiles/onboarding, workspace tasks/routines/memories/activities, Sunny weekly proposals, and Focus/Progression/Referral state persist in Supabase PostgreSQL (migrations `0001`–`0005`). `STORAGE_BACKEND=memory` keeps fast process-local repositories for `local` development and automated tests.
+**Storage note:** When `STORAGE_BACKEND=supabase`, runs, events, notifications, user profiles/onboarding, workspace tasks/routines/memories/activities, Sunny weekly proposals, and Focus/Progression/Referral state persist in Supabase PostgreSQL (migrations `0001`–`0006`). `STORAGE_BACKEND=memory` keeps fast process-local repositories for `local` development and automated tests.
 
 ---
 
@@ -366,6 +366,10 @@ Keep credentials outside the repository.
 | `GROQ_API_KEY` | Groq primary AI integration |
 | `TAVILY_API_KEY` | Tavily web search integration (Scout) |
 | `ALLOW_LOCAL_DEV_AUTH` | Local development authentication switch (`false` in production) |
+| `GOOGLE_OAUTH_CLIENT_ID` | Optional Google OAuth Client ID for read-only Gmail notice sync (`gmail.readonly`) |
+| `GOOGLE_OAUTH_CLIENT_SECRET` | Optional Google OAuth Client Secret for read-only Gmail notice sync |
+| `GOOGLE_GMAIL_REDIRECT_URI` | Optional Gmail OAuth callback URL (`.../sunny/gmail/oauth/callback`) |
+| `REDIS_URL` | Optional shared Redis URL for future multi-instance rate limiting |
 
 ### Supabase migrations
 
@@ -375,6 +379,9 @@ Run the SQL migrations in `supabase/migrations/` in order via the Supabase SQL E
 3. `supabase/migrations/0003_user_profiles_and_onboarding.sql`
 4. `supabase/migrations/0004_workspace_entities.sql`
 5. `supabase/migrations/0005_focus_and_customisation.sql`
+6. `supabase/migrations/0006_memory_focus_and_tasks.sql`
+
+*(For password reset & confirmation emails without Supabase's default 2–4 emails/hour limit, enable **Custom SMTP** under **Supabase Auth → SMTP Settings**, e.g. with Brevo.)*
 
 Use the backend configuration source for the exact accepted values and security restrictions.
 

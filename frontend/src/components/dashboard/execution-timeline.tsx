@@ -110,6 +110,21 @@ export function ExecutionTimeline({
             </div>
           )}
 
+          {timeline.contextSources && timeline.contextSources.length > 0 && (
+            <div className="mb-3 flex flex-wrap items-center gap-1.5 text-[11px] text-plum-soft">
+              <span className="font-medium text-plum">Context retrieved:</span>
+              {timeline.contextSources.map((src, i) => (
+                <span
+                  key={`${src.source}-${i}`}
+                  className="rounded-full border border-border bg-white px-2 py-0.5 font-rounded"
+                >
+                  {src.source.replace(/_/g, ' ')}
+                  {typeof src.count === 'number' ? ` (${src.count})` : src.detail ? ` · ${src.detail}` : ''}
+                </span>
+              ))}
+            </div>
+          )}
+
           {timeline.tasks.length > 0 ? (
             <ol className="flex flex-col gap-2" aria-label="Execution steps">
               {timeline.tasks.map((step) => {

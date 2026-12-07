@@ -551,6 +551,7 @@ export async function proposeOrgEmailSchedule(payload: {
   messages?: Array<{ sender: string; subject: string; body: string }>
   ics_or_notice_text?: string
   start_date?: string
+  horizon_days?: number
 }): Promise<SunnyWeeklyPlanResponse> {
   const baseUrl = getApiBaseUrl()
   const authHeaders = getAuthHeaders()
@@ -565,6 +566,65 @@ export async function proposeOrgEmailSchedule(payload: {
   })
   if (!response.ok) throw await parseErrorResponse(response)
   return (await response.json()) as SunnyWeeklyPlanResponse
+}
+
+export type GmailOAuthStatusResponse = {
+  oauth_configured: boolean
+  missing_config: string[]
+  scope_required: string
+  work_email: string | null
+  work_email_kind: 'student' | 'organizational' | null
+  gmail_oauth_connected: boolean
+  gmail_oauth_email: string | null
+  last_history_id: string | null
+  last_synced_at: string | null
+  sign_in_grants_gmail: boolean
+}
+
+export async function fetchGmailOAuthStatus(): Promise<GmailOAuthStatusResponse> {
+  const baseUrl = getApiBaseUrl()
+  const authHeaders = getAuthHeaders()
+  const response = await fetch(`${baseUrl}/sunny/gmail/status`, {
+    headers: { Accept: 'application/json', ...authHeaders },
+    cache: 'no-store',
+  })
+  if (!response.ok) throw await parseErrorResponse(response)
+  return (await response.json()) as GmailOAuthStatusResponse
+}
+
+export async function startGmailOAuthFlow(): Promise<{
+  authorization_url: string
+  state: string
+  scope: string
+}> {
+  const baseUrl = getApiBaseUrl()
+  const authHeaders = getAuthHeaders()
+  const response = await fetch(`${baseUrl}/sunny/gmail/oauth/start`, {
+    headers: { Accept: 'application/json', ...authHeaders },
+  })
+  if (!response.ok) throw await parseErrorResponse(response)
+  return (await response.json()) as { authorization_url: string; state: string; scope: string }
+}
+
+export async function syncGmailNotices(): Promise<{
+  sync_mode: string
+  fetched_notices_count: number
+  last_history_id: string | null
+  proposal: SunnyWeeklyPlanResponse
+}> {
+  const baseUrl = getApiBaseUrl()
+  const authHeaders = getAuthHeaders()
+  const response = await fetch(`${baseUrl}/sunny/gmail/sync`, {
+    method: 'POST',
+    headers: { Accept: 'application/json', ...authHeaders },
+  })
+  if (!response.ok) throw await parseErrorResponse(response)
+  return (await response.json()) as {
+    sync_mode: string
+    fetched_notices_count: number
+    last_history_id: string | null
+    proposal: SunnyWeeklyPlanResponse
+  }
 }
 
 export async function fetchPushConfig(): Promise<{
@@ -665,7 +725,18 @@ export async function createWorkspaceTask(input: {
 
 export async function updateWorkspaceTask(
   taskId: string,
-  patch: { status?: 'pending' | 'completed'; title?: string },
+  patch: {
+    status?: 'pending' | 'completed'
+    title?: string
+    priority?: 'P0' | 'P1' | 'P2' | 'high' | 'medium' | 'low'
+    deadline?: string | null
+    start?: string | null
+    end?: string | null
+    duration_minutes?: number | null
+    note?: string | null
+    due_label?: string | null
+    allow_overlap?: boolean
+  },
 ): Promise<BackendTask> {
   const baseUrl = getApiBaseUrl()
   const authHeaders = getAuthHeaders()
@@ -752,11 +823,76 @@ export async function deleteWorkspaceRoutine(routineId: string): Promise<void> {
 export async function createWorkspaceMemory(input: {
   category: MemoryCategory
   text: string
+  memory_category?: 'profile' | 'knowledge' | 'experience' | 'conversation'
+  title?: string | null
+  source_type?: 'user_explicit' | 'uploaded_doc' | 'task_outcome' | 'conversation_summary' | 'ai_inferred'
+  source_label?: string | null
+  confidence?: 'confirmed' | 'inferred'
+  agent_access?: Array<'moki' | 'scout' | 'sunny' | 'pip' | 'echo' | 'sage'>
 }): Promise<BackendMemory> {
   const baseUrl = getApiBaseUrl()
   const authHeaders = getAuthHeaders()
 
   const response = await fetch(`${baseUrl}/memories`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+      ...authHeaders,
+    },
+    body: JSON.stringify(input),
+  })
+
+  if (!response.ok) {
+    throw await parseErrorResponse(response)
+  }
+
+  const data = (await response.json()) as { memory: BackendMemory }
+  return data.memory
+}
+
+export async function updateWorkspaceMemory(
+  memoryId: string,
+  patch: {
+    category?: MemoryCategory
+    memory_category?: 'profile' | 'knowledge' | 'experience' | 'conversation'
+    title?: string | null
+    text?: string
+    confidence?: 'confirmed' | 'inferred'
+    agent_access?: Array<'moki' | 'scout' | 'sunny' | 'pip' | 'echo' | 'sage'>
+  },
+): Promise<BackendMemory> {
+  const baseUrl = getApiBaseUrl()
+  const authHeaders = getAuthHeaders()
+
+  const response = await fetch(`${baseUrl}/memories/${encodeURIComponent(memoryId)}`, {
+    method: 'PATCH',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+      ...authHeaders,
+    },
+    body: JSON.stringify(patch),
+  })
+
+  if (!response.ok) {
+    throw await parseErrorResponse(response)
+  }
+
+  const data = (await response.json()) as { memory: BackendMemory }
+  return data.memory
+}
+
+export async function uploadKnowledgeMaterial(input: {
+  title: string
+  content: string
+  source_label?: string | null
+  agent_access?: Array<'moki' | 'scout' | 'sunny' | 'pip' | 'echo' | 'sage'>
+}): Promise<BackendMemory> {
+  const baseUrl = getApiBaseUrl()
+  const authHeaders = getAuthHeaders()
+
+  const response = await fetch(`${baseUrl}/memories/knowledge/upload`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -1122,6 +1258,23 @@ export async function claimDailyTarget(): Promise<{
   const baseUrl = getApiBaseUrl()
   const authHeaders = getAuthHeaders()
   const response = await fetch(`${baseUrl}/progression/daily-target/claim`, {
+    method: 'POST',
+    headers: { Accept: 'application/json', ...authHeaders },
+  })
+  if (!response.ok) throw await parseErrorResponse(response)
+  return (await response.json()) as {
+    reward_coins: number
+    progression: UserProgressionRecord
+  }
+}
+
+export async function claimWeeklyChallenge(): Promise<{
+  reward_coins: number
+  progression: UserProgressionRecord
+}> {
+  const baseUrl = getApiBaseUrl()
+  const authHeaders = getAuthHeaders()
+  const response = await fetch(`${baseUrl}/progression/weekly-challenge/claim`, {
     method: 'POST',
     headers: { Accept: 'application/json', ...authHeaders },
   })

@@ -11,6 +11,7 @@ from typing import Any
 
 from app.agents.echo import EchoAgent, EchoConfigurationError, EchoExecutionError
 from app.agents.scout import ScoutAgent, ScoutConfigurationError, ScoutExecutionError
+from app.orchestration.context_engine import MokiContextEngine, resolve_task_references
 from app.orchestration.contracts import (
     MokiExecutionPlan,
     PlannedTask,
@@ -207,6 +208,7 @@ class MokiCoordinator:
         user_id: str,
         *,
         current_run_id: str | None = None,
+        raw_message: str = "",
     ) -> dict[str, Any]:
         tasks = await self._tasks.list_for_user(user_id) if self._tasks is not None else []
         pending = [t for t in tasks if t.get("status") != "completed"]
@@ -222,10 +224,12 @@ class MokiCoordinator:
         )
         profile_context: dict[str, Any] = {}
         agent_prefs: dict[str, Any] = {}
+        work_email_status: dict[str, Any] = {}
         if self._profiles is not None:
             profile = await self._profiles.get_profile(user_id)
             if profile is not None:
                 profile_context = {
+                    "display_name": profile.display_name,
                     "primary_focus": profile.primary_focus,
                     "role_or_context": profile.role_or_context,
                     "main_goals": profile.agent_preferences.moki.main_goals,
@@ -233,6 +237,15 @@ class MokiCoordinator:
                     "proactive_suggestions": profile.agent_preferences.moki.proactive_suggestions,
                 }
                 agent_prefs = profile.agent_preferences.model_dump()
+                perms = profile.integration_permissions
+                work_email_status = {
+                    "work_email": perms.work_email,
+                    "work_email_kind": perms.work_email_kind,
+                    "gmail_oauth_connected": perms.gmail_oauth_connected,
+                    "last_synced_at": perms.gmail_last_synced_at.isoformat()
+                    if perms.gmail_last_synced_at
+                    else None,
+                }
 
         recent_conversation: list[dict[str, Any]] = []
         if hasattr(self._store, "list_runs"):
@@ -275,31 +288,37 @@ class MokiCoordinator:
                 pass
         recent_conversation.reverse()
 
+        pending_summary = [
+            {
+                "id": t.get("id"),
+                "title": t.get("title"),
+                "start": t.get("start"),
+                "end": t.get("end"),
+                "duration_minutes": t.get("duration_minutes"),
+                "deadline": t.get("deadline"),
+                "task_type": t.get("task_type"),
+                "priority": t.get("priority"),
+            }
+            for t in pending[:15]
+        ]
+        reference_resolution = resolve_task_references(
+            raw_message=raw_message,
+            pending_tasks=pending_summary,
+            recent_conversation=recent_conversation,
+        )
+
         return {
             "current_datetime": datetime.now().astimezone().isoformat(timespec="seconds"),
             "pending_tasks_count": len(pending),
             "pending_task_titles": [t.get("title", "") for t in pending[:8]],
-            "pending_tasks": [
-                {
-                    "id": t.get("id"),
-                    "title": t.get("title"),
-                    "start": t.get("start"),
-                    "end": t.get("end"),
-                    "duration_minutes": t.get("duration_minutes"),
-                    "deadline": t.get("deadline"),
-                    "task_type": t.get("task_type"),
-                    "priority": t.get("priority"),
-                }
-                for t in pending[:15]
-            ],
+            "pending_tasks": pending_summary,
             "recent_conversation": recent_conversation,
+            "reference_resolution": reference_resolution,
             "routines_count": len(routines),
-            "memories": [
-                {"category": m.get("category"), "text": m.get("text")}
-                for m in memories[:10]
-            ],
+            "memories": memories[:25],
             "user_profile": profile_context,
             "agent_preferences": agent_prefs,
+            "work_email_status": work_email_status,
         }
 
     async def _create_validated_plan(
@@ -607,6 +626,11 @@ class MokiCoordinator:
             if rec.result is not None
         }
 
+        scoped_memories = MokiContextEngine.select_memories_for_agent(
+            agent=task.assigned_agent,
+            memories=workspace_memories,
+            user_message=original_user_message or user_message,
+        )
         record = SpecialistTaskRecord(
             task_id=task.task_id,
             run_id=run_id,
@@ -615,7 +639,7 @@ class MokiCoordinator:
             instruction=task.instruction,
             relevant_context={
                 "upstream_outputs": upstream_outputs,
-                "workspace_memories": workspace_memories,
+                "workspace_memories": scoped_memories,
                 "agent_preferences": agent_preferences or {},
                 "pending_tasks": pending_tasks or [],
                 "recent_conversation": recent_conversation or [],
@@ -1004,18 +1028,21 @@ class MokiCoordinator:
         """
         await self._store.update_run_status(run_id, "running")
 
+        workspace_snapshot = await self._build_workspace_snapshot(
+            owner_id,
+            current_run_id=run_id,
+            raw_message=message,
+        )
+        provenance_sources = MokiContextEngine.build_provenance_summary(workspace_snapshot)
         await self._emit(
             run_id,
             "request_understood",
             {
                 "agent": "moki",
-                "summary": "I've got your request. Let me figure out the best way to handle it.",
+                "context_sources": provenance_sources,
+                "resolved_references": workspace_snapshot.get("reference_resolution", {}),
+                "summary": "I've got your request and retrieved relevant workspace context.",
             },
-        )
-
-        workspace_snapshot = await self._build_workspace_snapshot(
-            owner_id,
-            current_run_id=run_id,
         )
         plan = await self._create_validated_plan(
             user_message=message,
@@ -1374,6 +1401,17 @@ class MokiCoordinator:
                 related_run_id=run_id,
                 dedupe_key=f"orchestration_completed:{run_id}",
                 metadata={"required_agents": plan.required_agents, "passed_review": passed_all},
+            )
+
+        if incomplete_warnings:
+            await self._emit(
+                run_id,
+                "partially_completed",
+                {
+                    "agent": "moki",
+                    "incomplete_warnings": incomplete_warnings,
+                    "summary": "Completed with partial notes — review incomplete steps below.",
+                },
             )
 
         await self._emit(

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+import hashlib
 import json
 import re
 from typing import Any, Literal
@@ -134,15 +135,179 @@ def filter_organizational_messages(
             continue
 
         if subject or body:
-            approved.append(
-                {
-                    "sender": sender or "institutional-notice",
-                    "subject": subject or "Institutional Schedule Notice",
-                    "body": body,
-                }
-            )
+            entry = {
+                "sender": sender or "institutional-notice",
+                "subject": subject or "Institutional Schedule Notice",
+                "body": body,
+            }
+            if msg.get("message_id"):
+                entry["message_id"] = str(msg["message_id"])
+            if msg.get("thread_id"):
+                entry["thread_id"] = str(msg["thread_id"])
+            approved.append(entry)
 
     return approved, filtered_count
+
+
+def compute_notice_fingerprint(
+    *,
+    sender: str | None = None,
+    subject: str | None = None,
+    title: str | None = None,
+    date_hint: str | None = None,
+    external_message_id: str | None = None,
+) -> str:
+    """Create a stable fingerprint for deduplicating institutional emails and notices."""
+    if external_message_id and str(external_message_id).strip():
+        raw_key = f"msgid:{str(external_message_id).strip()}|title:{' '.join(str(title or '').lower().split())}"
+    else:
+        raw_key = "|".join(
+            [
+                str(sender or "").strip().lower(),
+                " ".join(str(subject or "").lower().split()),
+                " ".join(str(title or "").lower().split()),
+                str(date_hint or "").strip()[:16],
+            ]
+        )
+    return hashlib.sha256(raw_key.encode("utf-8")).hexdigest()[:16]
+
+
+_CANCELLATION_KEYWORDS: tuple[str, ...] = (
+    "cancelled",
+    "canceled",
+    "called off",
+    "no class",
+    "suspended",
+)
+_CHANGE_KEYWORDS: tuple[str, ...] = (
+    "rescheduled",
+    "postponed",
+    "shifted",
+    "moved to",
+    "extended",
+    "new deadline",
+    "updated time",
+    "revised schedule",
+)
+
+
+def classify_notice_change_kind(text: str) -> Literal["new", "updated", "cancelled"]:
+    lowered = text.lower()
+    if any(kw in lowered for kw in _CANCELLATION_KEYWORDS):
+        return "cancelled"
+    if any(kw in lowered for kw in _CHANGE_KEYWORDS):
+        return "updated"
+    return "new"
+
+
+def detect_notice_impacts_on_tasks(
+    *,
+    extracted_items: list[dict[str, Any]],
+    approved_msgs: list[dict[str, str]],
+    existing_tasks: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Identify duplicates, notice updates/cancellations, and manual-edit conflicts."""
+    existing_by_fp = {
+        str(t.get("source_fingerprint")): t
+        for t in existing_tasks
+        if t.get("source_fingerprint")
+    }
+    duplicate_items: list[dict[str, Any]] = []
+    flagged_tasks: list[dict[str, Any]] = []
+    safe_new_items: list[dict[str, Any]] = []
+
+    # First check explicit cancellation/change notices even if they produced 0 time slots
+    combined_notice_blobs = [
+        f"{m.get('subject', '')}\n{m.get('body', '')}" for m in approved_msgs
+    ]
+
+    for item in extracted_items:
+        fp = str(
+            item.get("source_fingerprint")
+            or compute_notice_fingerprint(
+                sender=item.get("source_sender"),
+                subject=item.get("source_subject"),
+                title=item.get("title"),
+                date_hint=str(item.get("start") or item.get("deadline") or ""),
+                external_message_id=item.get("source_message_id"),
+            )
+        )
+        item["source_fingerprint"] = fp
+        if fp in existing_by_fp:
+            duplicate_items.append(item)
+            continue
+
+        change_kind = str(
+            item.get("change_kind")
+            or classify_notice_change_kind(
+                f"{item.get('source_subject', '')} {item.get('title', '')}"
+            )
+        )
+        item["change_kind"] = change_kind
+
+        item_words = {w for w in re.findall(r"[a-z0-9]+", str(item.get("title") or "").lower()) if len(w) > 2}
+        matched_task: dict[str, Any] | None = None
+        for existing in existing_tasks:
+            if existing.get("status") == "completed":
+                continue
+            existing_words = {w for w in re.findall(r"[a-z0-9]+", str(existing.get("title") or "").lower()) if len(w) > 2}
+            if item_words and existing_words and len(item_words & existing_words) >= max(2, min(len(item_words), len(existing_words))):
+                matched_task = existing
+                break
+
+        if matched_task is not None:
+            is_protected = bool(matched_task.get("manual_edited")) or matched_task.get("priority") == "P0"
+            if change_kind in ("cancelled", "updated") or is_protected:
+                reason = (
+                    f"Notice '{item.get('source_subject') or item.get('title')}' indicates {change_kind} "
+                    f"for existing {'manually edited' if matched_task.get('manual_edited') else 'scheduled'} task '{matched_task.get('title')}'."
+                )
+                flagged_tasks.append(
+                    {
+                        "task_id": matched_task.get("id"),
+                        "task_title": matched_task.get("title"),
+                        "change_kind": change_kind,
+                        "manual_edited": bool(matched_task.get("manual_edited")),
+                        "priority": matched_task.get("priority"),
+                        "reason": reason,
+                        "proposed_item": item,
+                    }
+                )
+                if is_protected:
+                    continue
+
+        safe_new_items.append(item)
+
+    # Also detect message-level cancellations mentioning an existing task even if extractor omitted an item
+    flagged_ids = {f.get("task_id") for f in flagged_tasks}
+    for idx, blob in enumerate(combined_notice_blobs):
+        kind = classify_notice_change_kind(blob)
+        if kind == "new":
+            continue
+        blob_lower = blob.lower()
+        subj = approved_msgs[idx].get("subject", "Institutional Notice")
+        for existing in existing_tasks:
+            if existing.get("status") == "completed" or existing.get("id") in flagged_ids:
+                continue
+            words = [w for w in re.findall(r"[a-z0-9]+", str(existing.get("title") or "").lower()) if len(w) > 2]
+            if len(words) >= 2 and all(w in blob_lower for w in words[:2]):
+                flagged_tasks.append(
+                    {
+                        "task_id": existing.get("id"),
+                        "task_title": existing.get("title"),
+                        "change_kind": kind,
+                        "manual_edited": bool(existing.get("manual_edited")),
+                        "priority": existing.get("priority"),
+                        "reason": f"Notice '{subj}' reports that '{existing.get('title')}' was {kind}; review before changing your calendar.",
+                    }
+                )
+                flagged_ids.add(existing.get("id"))
+
+    return {
+        "safe_items": safe_new_items,
+        "duplicate_items": duplicate_items,
+        "flagged_tasks": flagged_tasks,
+    }
 
 
 def _parse_ics_datetime(raw_val: str) -> datetime | None:
@@ -336,6 +501,16 @@ async def extract_schedule_items_from_org_sources(
 
     approved_msgs, filtered_personal_count = filter_organizational_messages(combined_messages)
     extracted: list[dict[str, Any]] = list(ics_events)
+    for ev in extracted:
+        ev.setdefault("source_sender", connected_email)
+        ev.setdefault("source_message_id", None)
+        ev.setdefault("change_kind", classify_notice_change_kind(str(ev.get("title") or "")))
+        ev["source_fingerprint"] = compute_notice_fingerprint(
+            sender=ev.get("source_sender"),
+            subject=ev.get("source_subject"),
+            title=ev.get("title"),
+            date_hint=str(ev.get("start") or ev.get("deadline") or ""),
+        )
 
     if approved_msgs and ai_provider is not None and ai_provider.is_configured():
         now_iso = datetime.now().astimezone().isoformat(timespec="seconds")
@@ -343,17 +518,18 @@ async def extract_schedule_items_from_org_sources(
             "You are Sunny, MOKI's academic and organizational schedule planner. "
             f"Analyze ONLY these verified institutional/organizational messages for {connected_email}. "
             f"Current datetime: {now_iso}. "
-            "Extract concrete classes, exams, meetings, shifts, or assignment deadlines into JSON only:\n"
+            "Extract concrete classes, exams, meetings, shifts, cancellations, postponements, or assignment deadlines into JSON only:\n"
             '{"items":[{"title":"...", "start":"ISO-8601 or null", "end":"ISO-8601 or null", '
             '"deadline":"ISO-8601 or null", "duration_minutes":60, "priority":"P0|P1|P2", '
-            '"source_subject":"..."}]}\n'
+            '"change_kind":"new|updated|cancelled", "source_subject":"...", "source_message_id":"..."}]}\n'
             "If an item has a concrete date/time, provide start and end (using 60m duration if end unspecified). "
-            "If it is only a deadline, leave start/end null and set deadline. Never invent events."
+            "If it is only a deadline, leave start/end null and set deadline. "
+            "If a notice cancels or reschedules an event, set change_kind='cancelled' or 'updated'. Never invent events."
         )
         user_prompt = json.dumps(
             {
-                "approved_org_messages": approved_msgs[:10],
-                "existing_task_titles": [t.get("title") for t in existing_tasks[:15]],
+                "approved_org_messages": approved_msgs[:15],
+                "existing_task_titles": [t.get("title") for t in existing_tasks[:20]],
             },
             ensure_ascii=False,
         )
@@ -364,9 +540,27 @@ async def extract_schedule_items_from_org_sources(
                 temperature=0.1,
             )
             parsed = _extract_json_array_object(ai_res.text)
+            msg_by_id = {m.get("message_id"): m for m in approved_msgs if m.get("message_id")}
             for item in parsed.get("items") or []:
                 if not isinstance(item, dict) or not str(item.get("title") or "").strip():
                     continue
+                msg_id = item.get("source_message_id")
+                src_msg = msg_by_id.get(msg_id) if msg_id else (approved_msgs[0] if approved_msgs else None)
+                sender_val = (src_msg or {}).get("sender") or connected_email
+                subj_val = str(item.get("source_subject") or (src_msg or {}).get("subject") or "Organizational Email")[:120]
+                raw_kind = str(item.get("change_kind") or "").lower()
+                change_kind = (
+                    raw_kind
+                    if raw_kind in ("new", "updated", "cancelled")
+                    else classify_notice_change_kind(f"{subj_val} {item['title']}")
+                )
+                fp = compute_notice_fingerprint(
+                    sender=sender_val,
+                    subject=subj_val,
+                    title=str(item["title"]),
+                    date_hint=str(item.get("start") or item.get("deadline") or ""),
+                    external_message_id=str(msg_id) if msg_id else None,
+                )
                 extracted.append(
                     {
                         "title": str(item["title"]).strip()[:160],
@@ -375,7 +569,11 @@ async def extract_schedule_items_from_org_sources(
                         "deadline": item.get("deadline"),
                         "duration_minutes": int(item.get("duration_minutes") or 60),
                         "priority": item.get("priority") if item.get("priority") in ("P0", "P1", "P2") else "P1",
-                        "source_subject": str(item.get("source_subject") or "Organizational Email")[:120],
+                        "source_subject": subj_val,
+                        "source_sender": sender_val,
+                        "source_message_id": str(msg_id) if msg_id else None,
+                        "source_fingerprint": fp,
+                        "change_kind": change_kind,
                     }
                 )
         except Exception:

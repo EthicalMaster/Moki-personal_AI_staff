@@ -14,6 +14,7 @@ export type EventType =
   | 'run_failed'
   | 'needs_clarification'
   | 'request_understood'
+  | 'context_retrieved'
   | 'execution_plan_created'
   | 'delegation_started'
   | 'specialist_started'
@@ -22,6 +23,9 @@ export type EventType =
   | 'review_started'
   | 'review_passed'
   | 'revision_requested'
+  | 'waiting_for_approval'
+  | 'applying_changes'
+  | 'partially_completed'
   | 'final_response_ready'
   | 'notification_created'
   | 'run_cancelled'
@@ -123,12 +127,16 @@ export type AgentSource = {
 export type AgentExecuteRequest = {
   agent: AgentName
   message: string
+  mode?: 'explain' | 'quiz' | 'summarize' | 'gaps' | 'revision_plan' | 'code'
+  difficulty?: 'beginner' | 'intermediate' | 'deep' | 'auto'
 }
 
 export type AgentExecuteResponse = {
   agent: AgentName
   answer: string
   sources: AgentSource[]
+  referenced_docs?: Array<{ id?: string; title?: string; source_type?: string }>
+  suggested_study_tasks?: Array<{ title: string; duration_minutes: number; priority: string }>
 }
 
 export type SunnyScheduledTask = {
@@ -154,6 +162,15 @@ export type SunnyWeeklyPlanResponse = {
     work_email_kind?: 'student' | 'organizational' | null
     filtered_personal_count?: number
     notification_deadlines_found?: number
+    pip_audit?: {
+      collaborators: string[]
+      checked_existing_count: number
+      new_blocks_count: number
+      update_count: number
+      duplicate_skipped_count: number
+      manual_review_flagged: Array<{ task_id?: string; task_title?: string; reason?: string }>
+      conflicts: Array<{ task_id?: string; task_title?: string; clashes_with?: string[] }>
+    }
   }
   requires_approval: boolean
   applied: boolean
@@ -174,6 +191,13 @@ export type SunnyApprovalResponse = {
 
 export type AgentRoleId = 'research' | 'planner' | 'task' | 'communication'
 
+export type TaskChangeEntry = {
+  timestamp: string
+  action: string
+  source: string
+  summary: string
+}
+
 export type BackendTask = {
   id: string
   title: string
@@ -188,7 +212,11 @@ export type BackendTask = {
   agent?: AgentRoleId
   status?: string
   created_at?: string
+  updated_at?: string | null
   completed_at?: string | null
+  manual_edited?: boolean
+  change_history?: TaskChangeEntry[]
+  needs_review_reason?: string | null
 }
 
 export type BackendRoutine = {
@@ -200,12 +228,28 @@ export type BackendRoutine = {
 }
 
 export type MemoryCategory = 'Preferences' | 'People' | 'Goals' | 'Routines'
+export type MemoryBucket = 'profile' | 'knowledge' | 'experience' | 'conversation'
+export type MemorySourceType =
+  | 'user_explicit'
+  | 'uploaded_doc'
+  | 'task_outcome'
+  | 'conversation_summary'
+  | 'ai_inferred'
+export type MemoryConfidence = 'confirmed' | 'inferred'
+export type MemoryAgentId = 'moki' | 'scout' | 'sunny' | 'pip' | 'echo' | 'sage'
 
 export type BackendMemory = {
   id: string
   category: MemoryCategory
+  memory_category?: MemoryBucket
+  title?: string | null
   text: string
+  source_type?: MemorySourceType
+  source_label?: string | null
+  confidence?: MemoryConfidence
+  agent_access?: MemoryAgentId[]
   created_at: string
+  updated_at?: string | null
 }
 
 export type BackendActivity = {
@@ -461,6 +505,33 @@ export type ProgressionStateResponse = {
     claimed_today: boolean
     eligible_to_claim: boolean
   }
+  weekly_challenge?: {
+    week_key: string
+    sessions_completed: number
+    target_sessions: number
+    minutes_focused: number
+    target_minutes: number
+    coins_reward: number
+    xp_reward: number
+    claimed_this_week: boolean
+    eligible_to_claim: boolean
+  }
+  milestones?: Array<{
+    id: string
+    title: string
+    target: number
+    progress: number
+    unlocked: boolean
+  }>
+  reward_history?: Array<{
+    id: string
+    event_type: string
+    coins_delta: number
+    xp_delta: number
+    shields_delta: number
+    description: string
+    created_at: string
+  }>
   referrals: ReferralEventRecord[]
   incoming_referral: ReferralEventRecord | null
 }

@@ -42,6 +42,14 @@ async function ensurePkceSession(code: string): Promise<string | null> {
   }
 }
 
+function sanitizeSafeNextPath(rawNext: string | null, isRecovery: boolean): string {
+  if (isRecovery) return '/auth/reset-password'
+  if (rawNext && rawNext.startsWith('/') && !rawNext.startsWith('//')) {
+    return rawNext
+  }
+  return '/app'
+}
+
 export default function AuthCallbackPage() {
   const router = useRouter()
   const [errorMessage, setErrorMessage] = useState<string | null>(null)
@@ -53,18 +61,45 @@ export default function AuthCallbackPage() {
     async function completeAuth() {
       if (typeof window === 'undefined') return
       const url = new URL(window.location.href)
+      const hashParams = new URLSearchParams(url.hash.replace(/^#/, ''))
       const oauthError =
-        url.searchParams.get('error_description') || url.searchParams.get('error')
+        url.searchParams.get('error_description') ||
+        url.searchParams.get('error') ||
+        hashParams.get('error_description') ||
+        hashParams.get('error')
       if (oauthError) {
         if (!active) return
         setErrorMessage(oauthError)
         return
       }
 
+      const isRecovery =
+        url.searchParams.get('type') === 'recovery' ||
+        hashParams.get('type') === 'recovery' ||
+        url.searchParams.get('next') === '/auth/reset-password'
+      const destination = sanitizeSafeNextPath(url.searchParams.get('next'), isRecovery)
+
+      // Handle hash-based Supabase recovery or implicit tokens if provided
+      const hashAccessToken = hashParams.get('access_token')
+      const hashRefreshToken = hashParams.get('refresh_token')
+      if (hashAccessToken && hashRefreshToken) {
+        const supabase = getSupabaseBrowserClient()
+        if (supabase) {
+          const { error: setSessionErr } = await supabase.auth.setSession({
+            access_token: hashAccessToken,
+            refresh_token: hashRefreshToken,
+          })
+          if (setSessionErr && active) {
+            setErrorMessage(setSessionErr.message)
+            return
+          }
+        }
+      }
+
       const existingSession = await initializeAuthSession()
       if (!active) return
       if (existingSession) {
-        router.replace('/app')
+        router.replace(destination)
         return
       }
 
@@ -81,7 +116,7 @@ export default function AuthCallbackPage() {
       const sessionUser = await initializeAuthSession()
       if (!active) return
       if (sessionUser) {
-        router.replace('/app')
+        router.replace(destination)
         return
       }
       setErrorMessage('Sign-in did not establish an active session. Please try again.')

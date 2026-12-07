@@ -103,12 +103,36 @@ class InMemoryTaskRepository:
         user_id: str,
         memory: dict[str, Any],
     ) -> dict[str, Any]:
+        now_iso = datetime.now(UTC).isoformat()
         record = dict(memory)
         record.setdefault("id", f"mem-{uuid4().hex[:10]}")
-        record.setdefault("created_at", datetime.now(UTC).isoformat())
+        record.setdefault("category", "Preferences")
+        record.setdefault("memory_category", "profile")
+        record.setdefault("source_type", "user_explicit")
+        record.setdefault("confidence", "confirmed")
+        record.setdefault("agent_access", ["moki", "scout", "sunny", "pip", "echo", "sage"])
+        record.setdefault("created_at", now_iso)
+        record.setdefault("updated_at", now_iso)
         async with self._lock:
             self._memories.setdefault(user_id, []).insert(0, record)
             return dict(record)
+
+    async def update_memory_for_user(
+        self,
+        user_id: str,
+        memory_id: str,
+        updates: dict[str, Any],
+    ) -> dict[str, Any] | None:
+        async with self._lock:
+            memories = self._memories.get(user_id, [])
+            for memory in memories:
+                if memory.get("id") == memory_id:
+                    for key, value in updates.items():
+                        if key != "id":
+                            memory[key] = value
+                    memory["updated_at"] = datetime.now(UTC).isoformat()
+                    return dict(memory)
+            return None
 
     async def delete_memory_for_user(self, user_id: str, memory_id: str) -> bool:
         async with self._lock:

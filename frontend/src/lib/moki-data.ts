@@ -104,6 +104,8 @@ export type Task = {
   deadline?: string | null
   taskType?: 'fixed' | 'flexible'
   completedAt?: string | null
+  manualEdited?: boolean
+  needsReviewReason?: string | null
 }
 
 export type ScheduleEvent = {
@@ -126,7 +128,13 @@ export type Routine = {
 export type Memory = {
   id: string
   category: 'Preferences' | 'People' | 'Goals' | 'Routines'
+  bucket: 'profile' | 'knowledge' | 'experience' | 'conversation'
+  title?: string | null
   text: string
+  sourceType: 'user_explicit' | 'uploaded_doc' | 'task_outcome' | 'conversation_summary' | 'ai_inferred'
+  sourceLabel?: string | null
+  confidence: 'confirmed' | 'inferred'
+  agentAccess: Array<'moki' | 'scout' | 'sunny' | 'pip' | 'echo' | 'sage'>
   learned: string
 }
 

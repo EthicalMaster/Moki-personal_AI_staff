@@ -24,6 +24,7 @@ EventType = Literal[
     "run_failed",
     "needs_clarification",
     "request_understood",
+    "context_retrieved",
     "execution_plan_created",
     "delegation_started",
     "specialist_started",
@@ -32,6 +33,9 @@ EventType = Literal[
     "review_started",
     "review_passed",
     "revision_requested",
+    "waiting_for_approval",
+    "applying_changes",
+    "partially_completed",
     "final_response_ready",
     "notification_created",
     "run_cancelled",
@@ -155,6 +159,8 @@ class AgentExecuteRequest(BaseModel):
 
     agent: AgentName
     message: str = Field(..., min_length=1)
+    mode: Literal["explain", "quiz", "summarize", "gaps", "revision_plan", "code"] = "explain"
+    difficulty: Literal["beginner", "intermediate", "deep", "auto"] = "auto"
 
     @field_validator("message")
     @classmethod
@@ -171,6 +177,8 @@ class AgentExecuteResponse(BaseModel):
     agent: AgentName
     answer: str
     sources: list[AgentSource] = Field(default_factory=list)
+    referenced_docs: list[dict[str, Any]] = Field(default_factory=list)
+    suggested_study_tasks: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class RunEventRecord(BaseModel):

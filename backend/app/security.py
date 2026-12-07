@@ -14,6 +14,7 @@ import httpx
 from pydantic import BaseModel
 from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
 from starlette.responses import JSONResponse, Response
+from uuid import uuid4
 
 from app.config import Settings
 
@@ -279,6 +280,19 @@ def build_token_verifier(settings: Settings) -> TokenVerifier:
     return FailClosedTokenVerifier()
 
 
+class RequestCorrelationMiddleware(BaseHTTPMiddleware):
+    """Attach a deterministic X-Request-ID header for structured diagnostics."""
+
+    async def dispatch(
+        self, request: Request, call_next: RequestResponseEndpoint
+    ) -> Response:
+        req_id = request.headers.get("x-request-id", "").strip() or f"req-{uuid4().hex[:12]}"
+        request.state.request_id = req_id
+        response = await call_next(request)
+        response.headers.setdefault("X-Request-ID", req_id)
+        return response
+
+
 class SecurityHeadersMiddleware(BaseHTTPMiddleware):
     """Attach baseline defensive HTTP headers to all responses."""
 
@@ -351,6 +365,9 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         ("POST", "/runs"),
         ("POST", "/agents/execute"),
         ("POST", "/sunny/weekly-plan"),
+        ("POST", "/sunny/gmail/sync"),
+        ("POST", "/sunny/org-email/propose"),
+        ("POST", "/memories/knowledge/upload"),
         ("POST", "/referrals/apply"),
     )
 
@@ -420,4 +437,8 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
             )
 
         timestamps.append(now)
-        return await call_next(request)
+        response = await call_next(request)
+        response.headers.setdefault("X-RateLimit-Limit", str(limit))
+        response.headers.setdefault("X-RateLimit-Remaining", str(max(0, limit - len(timestamps))))
+        response.headers.setdefault("X-RateLimit-Scope", "process-local")
+        return response

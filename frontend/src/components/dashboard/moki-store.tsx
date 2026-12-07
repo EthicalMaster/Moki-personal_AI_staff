@@ -18,6 +18,7 @@ import {
   approveSunnyWeeklyPlan,
   cancelRun,
   claimDailyTarget,
+  claimWeeklyChallenge,
   completeFocusSession,
   connectOrgEmail,
   createRun,
@@ -53,7 +54,9 @@ import {
   unlockCatalogItem,
   unlockSageAgent,
   updateProfile,
+  updateWorkspaceMemory,
   updateWorkspaceTask,
+  uploadKnowledgeMaterial,
   warmUpBackend,
   WorkflowApiError,
   WorkflowConfigError,
@@ -127,10 +130,50 @@ type MokiState = {
     start?: string | null
     end?: string | null
   }) => Promise<void>
+  editTask: (
+    id: string,
+    patch: {
+      title?: string
+      priority?: Priority
+      durationMinutes?: number | null
+      deadline?: string | null
+      start?: string | null
+      end?: string | null
+      note?: string | null
+      status?: 'pending' | 'completed'
+      allowOverlap?: boolean
+    },
+  ) => Promise<void>
   removeTask: (id: string) => void
   addRoutine: (input: { title: string; days: string[]; start_time: string; end_time: string }) => Promise<void>
   removeRoutine: (id: string) => void
-  addMemory: (category: MemoryCategory, text: string) => Promise<void>
+  addMemory: (
+    category: MemoryCategory,
+    text: string,
+    opts?: {
+      bucket?: 'profile' | 'knowledge' | 'experience' | 'conversation'
+      title?: string | null
+      confidence?: 'confirmed' | 'inferred'
+      agentAccess?: Array<'moki' | 'scout' | 'sunny' | 'pip' | 'echo' | 'sage'>
+    },
+  ) => Promise<void>
+  editMemory: (
+    id: string,
+    patch: {
+      category?: MemoryCategory
+      bucket?: 'profile' | 'knowledge' | 'experience' | 'conversation'
+      title?: string | null
+      text?: string
+      confidence?: 'confirmed' | 'inferred'
+      agentAccess?: Array<'moki' | 'scout' | 'sunny' | 'pip' | 'echo' | 'sage'>
+    },
+  ) => Promise<void>
+  uploadKnowledgeDoc: (input: {
+    title: string
+    content: string
+    sourceLabel?: string | null
+    agentAccess?: Array<'moki' | 'scout' | 'sunny' | 'pip' | 'echo' | 'sage'>
+  }) => Promise<void>
   removeMemory: (id: string) => void
   generateWeeklyPlan: (startDate?: string, opts?: { horizonDays?: number; rolling?: boolean }) => Promise<void>
   clearWeeklyPlan: () => void
@@ -191,6 +234,7 @@ type MokiState = {
   abandonFocus: (sessionId: string) => Promise<void>
   spinWheel: () => Promise<SpinPrizeResponse | null>
   claimDailyTargetReward: () => Promise<number | null>
+  claimWeeklyChallengeReward: () => Promise<number | null>
   buyCatalogItem: (itemId: string) => Promise<boolean>
   equipMokiItems: (payload: {
     active_theme?: string
@@ -317,6 +361,8 @@ function mapBackendTask(t: BackendTask): Task {
     deadline: t.deadline ?? null,
     completedAt: t.completed_at ?? null,
     taskType: t.task_type ?? (hasWindow ? 'fixed' : 'flexible'),
+    manualEdited: Boolean(t.manual_edited),
+    needsReviewReason: t.needs_review_reason ?? null,
   }
 }
 
@@ -324,7 +370,13 @@ function mapBackendMemory(m: BackendMemory): Memory {
   return {
     id: m.id,
     category: m.category,
+    bucket: m.memory_category ?? 'profile',
+    title: m.title ?? null,
     text: m.text,
+    sourceType: m.source_type ?? 'user_explicit',
+    sourceLabel: m.source_label ?? null,
+    confidence: m.confidence ?? 'confirmed',
+    agentAccess: m.agent_access ?? ['moki', 'scout', 'sunny', 'pip', 'echo', 'sage'],
     learned: formatRelativeTime(m.created_at),
   }
 }
@@ -1070,6 +1122,18 @@ export function MokiProvider({ children }: { children: React.ReactNode }) {
     }
   }, [refreshProgression, refreshNotifications])
 
+  const claimWeeklyChallengeReward = useCallback(async (): Promise<number | null> => {
+    try {
+      const res = await claimWeeklyChallenge()
+      setProgressionError(null)
+      await Promise.all([refreshProgression(), refreshNotifications()])
+      return res.reward_coins
+    } catch (err) {
+      setProgressionError(formatWorkflowError(err))
+      return null
+    }
+  }, [refreshProgression, refreshNotifications])
+
   const buyCatalogItem = useCallback(
     async (itemId: string): Promise<boolean> => {
       try {
@@ -1180,6 +1244,25 @@ export function MokiProvider({ children }: { children: React.ReactNode }) {
     [refreshWorkspace, refreshNotifications],
   )
 
+  const editTask: MokiState['editTask'] = useCallback(
+    async (id, patch) => {
+      const updated = await updateWorkspaceTask(id, {
+        title: patch.title,
+        priority: patch.priority,
+        duration_minutes: patch.durationMinutes,
+        deadline: patch.deadline,
+        start: patch.start,
+        end: patch.end,
+        note: patch.note,
+        status: patch.status,
+        allow_overlap: patch.allowOverlap,
+      })
+      setTasks((prev) => prev.map((t) => (t.id === id ? mapBackendTask(updated) : t)))
+      await refreshWorkspace()
+    },
+    [refreshWorkspace],
+  )
+
   const removeTask = useCallback(
     (id: string) => {
       setTasks((prev) => prev.filter((t) => t.id !== id))
@@ -1216,8 +1299,45 @@ export function MokiProvider({ children }: { children: React.ReactNode }) {
   )
 
   const addMemory: MokiState['addMemory'] = useCallback(
-    async (category, text) => {
-      const created = await createWorkspaceMemory({ category, text })
+    async (category, text, opts) => {
+      const created = await createWorkspaceMemory({
+        category,
+        text,
+        memory_category: opts?.bucket ?? 'profile',
+        title: opts?.title ?? null,
+        confidence: opts?.confidence ?? 'confirmed',
+        agent_access: opts?.agentAccess ?? ['moki', 'scout', 'sunny', 'pip', 'echo', 'sage'],
+      })
+      setMemories((prev) => [mapBackendMemory(created), ...prev])
+      await refreshWorkspace()
+    },
+    [refreshWorkspace],
+  )
+
+  const editMemory: MokiState['editMemory'] = useCallback(
+    async (id, patch) => {
+      const updated = await updateWorkspaceMemory(id, {
+        category: patch.category,
+        memory_category: patch.bucket,
+        title: patch.title,
+        text: patch.text,
+        confidence: patch.confidence,
+        agent_access: patch.agentAccess,
+      })
+      setMemories((prev) => prev.map((m) => (m.id === id ? mapBackendMemory(updated) : m)))
+      await refreshWorkspace()
+    },
+    [refreshWorkspace],
+  )
+
+  const uploadKnowledgeDoc: MokiState['uploadKnowledgeDoc'] = useCallback(
+    async (input) => {
+      const created = await uploadKnowledgeMaterial({
+        title: input.title,
+        content: input.content,
+        source_label: input.sourceLabel ?? input.title,
+        agent_access: input.agentAccess ?? ['moki', 'sage', 'scout', 'echo'],
+      })
       setMemories((prev) => [mapBackendMemory(created), ...prev])
       await refreshWorkspace()
     },
@@ -1824,10 +1944,13 @@ export function MokiProvider({ children }: { children: React.ReactNode }) {
       weeklyPlanLoading,
       toggleTask,
       addTask,
+      editTask,
       removeTask,
       addRoutine,
       removeRoutine,
       addMemory,
+      editMemory,
+      uploadKnowledgeDoc,
       removeMemory,
       generateWeeklyPlan,
       clearWeeklyPlan,
@@ -1884,6 +2007,7 @@ export function MokiProvider({ children }: { children: React.ReactNode }) {
       abandonFocus,
       spinWheel,
       claimDailyTargetReward,
+      claimWeeklyChallengeReward,
       buyCatalogItem,
       equipMokiItems,
       unlockSage,
@@ -1907,10 +2031,13 @@ export function MokiProvider({ children }: { children: React.ReactNode }) {
       weeklyPlanLoading,
       toggleTask,
       addTask,
+      editTask,
       removeTask,
       addRoutine,
       removeRoutine,
       addMemory,
+      editMemory,
+      uploadKnowledgeDoc,
       removeMemory,
       generateWeeklyPlan,
       clearWeeklyPlan,
@@ -1964,6 +2091,7 @@ export function MokiProvider({ children }: { children: React.ReactNode }) {
       abandonFocus,
       spinWheel,
       claimDailyTargetReward,
+      claimWeeklyChallengeReward,
       buyCatalogItem,
       equipMokiItems,
       unlockSage,

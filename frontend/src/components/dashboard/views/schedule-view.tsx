@@ -1,6 +1,6 @@
 'use client'
 
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import {
   Building2,
   CalendarDays,
@@ -11,6 +11,7 @@ import {
   GraduationCap,
   MailCheck,
   Plus,
+  RefreshCw,
   ShieldAlert,
   ShieldCheck,
   Sparkles,
@@ -19,6 +20,12 @@ import {
 } from 'lucide-react'
 import type { Priority, ScheduleEvent } from '@/lib/moki-data'
 import { cn } from '@/lib/utils'
+import {
+  fetchGmailOAuthStatus,
+  startGmailOAuthFlow,
+  syncGmailNotices,
+  type GmailOAuthStatusResponse,
+} from '@/workflow/client'
 import { useMoki } from '../moki-store'
 import { Card, CardTitle, EmptyState, PageHeader } from '../shared'
 import { ScheduleTimeline } from '../schedule-timeline'
@@ -159,9 +166,25 @@ export function ScheduleView() {
   const [noticeText, setNoticeText] = useState('')
   const [senderInput, setSenderInput] = useState('')
   const [scanBanner, setScanBanner] = useState<string | null>(null)
+  const [gmailStatus, setGmailStatus] = useState<GmailOAuthStatusResponse | null>(null)
+  const [gmailBusy, setGmailBusy] = useState(false)
 
   const connectedOrgEmail = profile?.integration_permissions?.work_email ?? null
   const connectedOrgKind = profile?.integration_permissions?.work_email_kind ?? null
+
+  useEffect(() => {
+    let active = true
+    void fetchGmailOAuthStatus()
+      .then((res) => {
+        if (active) setGmailStatus(res)
+      })
+      .catch(() => {
+        // Non-blocking status check
+      })
+    return () => {
+      active = false
+    }
+  }, [connectedOrgEmail])
 
   const typedDomain = orgEmailInput.includes('@')
     ? orgEmailInput.split('@')[1]?.trim().toLowerCase() ?? ''
@@ -470,6 +493,54 @@ export function ScheduleView() {
 
           {connectedOrgEmail && (
             <div className="flex flex-wrap items-center gap-2">
+              {gmailStatus?.gmail_oauth_connected ? (
+                <button
+                  type="button"
+                  disabled={gmailBusy}
+                  onClick={async () => {
+                    setGmailBusy(true)
+                    setOrgError(null)
+                    try {
+                      const res = await syncGmailNotices()
+                      setScanBanner(
+                        `Synced ${res.fetched_notices_count} institutional notice(s) via Gmail read-only OAuth (${res.sync_mode}).`,
+                      )
+                    } catch (err) {
+                      setOrgError(err instanceof Error ? err.message : 'Gmail notice sync failed.')
+                    } finally {
+                      setGmailBusy(false)
+                    }
+                  }}
+                  className="inline-flex items-center gap-1 rounded-full bg-mint px-3.5 py-1.5 text-xs font-semibold text-plum"
+                >
+                  <RefreshCw className="size-3" aria-hidden="true" />
+                  {gmailBusy ? 'Syncing…' : 'Sync Gmail'}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={gmailBusy}
+                  onClick={async () => {
+                    setGmailBusy(true)
+                    setOrgError(null)
+                    try {
+                      const res = await startGmailOAuthFlow()
+                      window.location.assign(res.authorization_url)
+                    } catch (err) {
+                      setOrgError(
+                        err instanceof Error
+                          ? err.message
+                          : 'Gmail read-only OAuth requires backend Google OAuth credentials.',
+                      )
+                    } finally {
+                      setGmailBusy(false)
+                    }
+                  }}
+                  className="rounded-full border border-border bg-white px-3.5 py-1.5 text-xs font-semibold text-plum hover:bg-lavender/35"
+                >
+                  {gmailBusy ? 'Checking…' : 'Connect Gmail Read-Only'}
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => setScanOpen((v) => !v)}
@@ -985,6 +1056,9 @@ export function ScheduleView() {
                   {weeklyPlan.filtered_personal_count
                     ? ` Blocked ${weeklyPlan.filtered_personal_count} personal item(s).`
                     : ''}{' '}
+                  {weeklyPlan.plan.pip_audit
+                    ? `Pip checked ${weeklyPlan.plan.pip_audit.checked_existing_count} existing task(s) (${weeklyPlan.plan.pip_audit.duplicate_skipped_count} duplicate skipped, ${weeklyPlan.plan.pip_audit.manual_review_flagged.length} flagged for review). `
+                    : ''}
                   Review on the calendar and approve to save.
                 </p>
 

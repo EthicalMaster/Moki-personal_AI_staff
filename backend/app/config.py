@@ -52,6 +52,15 @@ class Settings(BaseSettings):
     vapid_private_key: SecretStr | None = None
     vapid_subject: str = "mailto:notifications@moki.app"
 
+    # Optional Gmail read-only OAuth configuration (separate from Supabase user login)
+    google_oauth_client_id: str | None = None
+    google_oauth_client_secret: SecretStr | None = None
+    google_gmail_redirect_uri: str | None = None
+    gmail_oauth_scopes: str = "https://www.googleapis.com/auth/gmail.readonly"
+
+    # Optional Redis URL for shared multi-instance rate limiting & transient state
+    redis_url: str | None = None
+
     @model_validator(mode="after")
     def validate_safety_guards(self) -> "Settings":
         """Prevent local-only shortcuts and in-memory persistence outside local/test."""

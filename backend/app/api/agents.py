@@ -119,16 +119,36 @@ async def execute_agent(
                     status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                     detail="Sage agent is not configured.",
                 )
-            sage_res = await sage_agent.answer(payload.message, profile=profile)
+            all_memories = await task_repository.list_memories_for_user(principal.user_id)
+            knowledge_docs = [
+                m
+                for m in all_memories
+                if m.get("memory_category") == "knowledge" or m.get("source_type") == "uploaded_doc"
+            ]
+            pending_tasks = [
+                t
+                for t in await task_repository.list_for_user(principal.user_id)
+                if t.get("status") != "completed"
+            ]
+            sage_res = await sage_agent.answer(
+                payload.message,
+                profile=profile,
+                mode=payload.mode,
+                difficulty=payload.difficulty,
+                knowledge_docs=knowledge_docs,
+                study_tasks=pending_tasks,
+            )
             await task_repository.add_activity_for_user(
                 principal.user_id,
                 agent="research",
-                text=f"Studied \"{payload.message[:70]}\" with Sage",
+                text=f"Studied ({payload.mode}) \"{payload.message[:65]}\" with Sage",
             )
             return AgentExecuteResponse(
                 agent="sage",
                 answer=sage_res["answer"],
                 sources=[],
+                referenced_docs=sage_res.get("referenced_docs") or [],
+                suggested_study_tasks=sage_res.get("suggested_study_tasks") or [],
             )
 
         echo_prefs = (

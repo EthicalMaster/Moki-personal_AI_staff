@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
+import asyncio
 import random
 from typing import Any
 from uuid import uuid4
@@ -88,6 +89,92 @@ class ProgressionService:
         self._notifications = notification_service
         self._min_ratio = max(0.0, min(min_completion_ratio, 1.0))
         self._rng = rng or random.Random()
+        self._user_locks: dict[str, asyncio.Lock] = {}
+        self._ledger: dict[str, list[dict[str, Any]]] = {}
+        self._ledger_keys: set[str] = set()
+        self._claimed_weekly: dict[str, set[str]] = {}
+        self._completed_task_keys: set[tuple[str, str]] = set()
+
+    def _user_lock(self, user_id: str) -> asyncio.Lock:
+        lock = self._user_locks.get(user_id)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._user_locks[user_id] = lock
+        return lock
+
+    def _record_ledger(
+        self,
+        *,
+        user_id: str,
+        event_type: str,
+        coins_delta: int = 0,
+        xp_delta: int = 0,
+        shields_delta: int = 0,
+        description: str,
+        idempotency_key: str,
+    ) -> bool:
+        if idempotency_key in self._ledger_keys:
+            return False
+        self._ledger_keys.add(idempotency_key)
+        entry = {
+            "id": f"led-{uuid4().hex[:10]}",
+            "event_type": event_type,
+            "coins_delta": coins_delta,
+            "xp_delta": xp_delta,
+            "shields_delta": shields_delta,
+            "description": description,
+            "created_at": datetime.now(UTC).isoformat(),
+        }
+        items = self._ledger.setdefault(user_id, [])
+        items.insert(0, entry)
+        if len(items) > 40:
+            del items[40:]
+        return True
+
+    @staticmethod
+    def _week_key(ref_date: date) -> str:
+        iso_year, iso_week, _ = ref_date.isocalendar()
+        return f"{iso_year}-W{iso_week:02d}"
+
+    @staticmethod
+    def _compute_milestones(prog: UserProgressionRecord) -> list[dict[str, Any]]:
+        return [
+            {
+                "id": "first_focus",
+                "title": "First Focus Sprint",
+                "target": 1,
+                "progress": min(1, prog.completed_sessions_count),
+                "unlocked": prog.completed_sessions_count >= 1,
+            },
+            {
+                "id": "streak_3",
+                "title": "3-Day Momentum",
+                "target": 3,
+                "progress": min(3, prog.longest_streak),
+                "unlocked": prog.longest_streak >= 3,
+            },
+            {
+                "id": "deep_10",
+                "title": "Deep Work Veteran",
+                "target": 10,
+                "progress": min(10, prog.completed_sessions_count),
+                "unlocked": prog.completed_sessions_count >= 10,
+            },
+            {
+                "id": "xp_300",
+                "title": "Focus Scholar (300 XP)",
+                "target": 300,
+                "progress": min(300, prog.xp),
+                "unlocked": prog.xp >= 300,
+            },
+            {
+                "id": "sage_unlocked",
+                "title": "Sage Apprentice",
+                "target": 1,
+                "progress": 1 if prog.sage_unlocked else 0,
+                "unlocked": prog.sage_unlocked,
+            },
+        ]
 
     async def _notify(
         self,
@@ -168,6 +255,19 @@ class ProgressionService:
             if s.status == "completed" and s.ended_at is not None and s.ended_at.date().isoformat() == today_str
         )
 
+        week_start_dt = ref_now - timedelta(days=ref_now.weekday())
+        week_start_day = week_start_dt.date()
+        week_key = self._week_key(ref_now.date())
+        sessions_this_week = [
+            s
+            for s in sessions
+            if s.status == "completed" and s.ended_at is not None and s.ended_at.date() >= week_start_day
+        ]
+        minutes_this_week = sum(s.elapsed_minutes for s in sessions_this_week)
+        weekly_claimed = week_key in self._claimed_weekly.get(user_id, set())
+        weekly_target_minutes = 120
+        weekly_target_sessions = 4
+
         return {
             "progression": prog.model_dump(mode="json"),
             "active_session": active.model_dump(mode="json") if active else None,
@@ -206,6 +306,22 @@ class ProgressionService:
                     and sessions_completed_today >= prog.daily_target_sessions
                 ),
             },
+            "weekly_challenge": {
+                "week_key": week_key,
+                "sessions_completed": len(sessions_this_week),
+                "target_sessions": weekly_target_sessions,
+                "minutes_focused": minutes_this_week,
+                "target_minutes": weekly_target_minutes,
+                "coins_reward": 60,
+                "xp_reward": 80,
+                "claimed_this_week": weekly_claimed,
+                "eligible_to_claim": (
+                    not weekly_claimed
+                    and (len(sessions_this_week) >= weekly_target_sessions or minutes_this_week >= weekly_target_minutes)
+                ),
+            },
+            "milestones": self._compute_milestones(prog),
+            "reward_history": list(self._ledger.get(user_id, [])[:20]),
             "referrals": [r.model_dump(mode="json") for r in referrals],
             "incoming_referral": incoming_referral.model_dump(mode="json") if incoming_referral else None,
         }
@@ -256,51 +372,60 @@ class ProgressionService:
         *,
         now: datetime | None = None,
     ) -> tuple[FocusSessionRecord, UserProgressionRecord]:
-        session = await self._store.get_focus_session(session_id)
-        if session is None or session.user_id != user_id:
-            raise ValueError("Focus session was not found.")
-        if session.status != "active":
-            raise ValueError(f"Focus session is already {session.status}.")
+        async with self._user_lock(user_id):
+            session = await self._store.get_focus_session(session_id)
+            if session is None or session.user_id != user_id:
+                raise ValueError("Focus session was not found.")
+            if session.status != "active":
+                raise ValueError(f"Focus session is already {session.status}.")
 
-        ref_now = now or datetime.now(UTC)
-        elapsed_seconds = max(0.0, (ref_now - session.started_at).total_seconds())
-        min_required_seconds = session.target_minutes * 60.0 * self._min_ratio
-        if elapsed_seconds < min_required_seconds:
-            remaining_min = max(1, int((min_required_seconds - elapsed_seconds + 59) // 60))
-            raise ValueError(
-                f"Focus session cannot be claimed yet — stay focused for about {remaining_min} more minute(s) or end early without rewards."
+            ref_now = now or datetime.now(UTC)
+            elapsed_seconds = max(0.0, (ref_now - session.started_at).total_seconds())
+            min_required_seconds = session.target_minutes * 60.0 * self._min_ratio
+            if elapsed_seconds < min_required_seconds:
+                remaining_min = max(1, int((min_required_seconds - elapsed_seconds + 59) // 60))
+                raise ValueError(
+                    f"Focus session cannot be claimed yet — stay focused for about {remaining_min} more minute(s) or end early without rewards."
+                )
+
+            elapsed_minutes = max(session.target_minutes, int(round(elapsed_seconds / 60.0)))
+            coins = max(10, int(round(session.target_minutes * 0.6)))
+            xp = session.target_minutes * 2
+
+            updated_session = await self._store.save_focus_session(
+                session.model_copy(
+                    update={
+                        "status": "completed",
+                        "elapsed_minutes": elapsed_minutes,
+                        "coins_awarded": coins,
+                        "xp_awarded": xp,
+                        "ended_at": ref_now,
+                    }
+                )
             )
 
-        elapsed_minutes = max(session.target_minutes, int(round(elapsed_seconds / 60.0)))
-        coins = max(10, int(round(session.target_minutes * 0.6)))
-        xp = session.target_minutes * 2
-
-        updated_session = await self._store.save_focus_session(
-            session.model_copy(
+            prog = await self._store.get_or_create_progression(user_id)
+            new_count = prog.completed_sessions_count + 1
+            milestone_spin = 1 if new_count % 3 == 0 else 0
+            prog = self._apply_streak_activity(prog, ref_now.date())
+            prog = prog.model_copy(
                 update={
-                    "status": "completed",
-                    "elapsed_minutes": elapsed_minutes,
-                    "coins_awarded": coins,
-                    "xp_awarded": xp,
-                    "ended_at": ref_now,
+                    "moki_coins": prog.moki_coins + coins,
+                    "xp": prog.xp + xp,
+                    "total_focus_minutes": prog.total_focus_minutes + elapsed_minutes,
+                    "completed_sessions_count": new_count,
+                    "spin_tickets": prog.spin_tickets + milestone_spin,
                 }
             )
-        )
-
-        prog = await self._store.get_or_create_progression(user_id)
-        new_count = prog.completed_sessions_count + 1
-        milestone_spin = 1 if new_count % 3 == 0 else 0
-        prog = self._apply_streak_activity(prog, ref_now.date())
-        prog = prog.model_copy(
-            update={
-                "moki_coins": prog.moki_coins + coins,
-                "xp": prog.xp + xp,
-                "total_focus_minutes": prog.total_focus_minutes + elapsed_minutes,
-                "completed_sessions_count": new_count,
-                "spin_tickets": prog.spin_tickets + milestone_spin,
-            }
-        )
-        saved_prog = await self._store.save_progression(prog)
+            saved_prog = await self._store.save_progression(prog)
+            self._record_ledger(
+                user_id=user_id,
+                event_type="focus_completed",
+                coins_delta=coins,
+                xp_delta=xp,
+                description=f"Completed {session.target_minutes}m focus session",
+                idempotency_key=f"focus:{session.id}",
+            )
 
         if self._tasks is not None and hasattr(self._tasks, "add_activity_for_user"):
             await self._tasks.add_activity_for_user(
@@ -371,97 +496,166 @@ class ProgressionService:
         *,
         now: datetime | None = None,
     ) -> tuple[UserProgressionRecord, int]:
-        ref_now = now or datetime.now(UTC)
-        state = await self.get_full_state(user_id, now=ref_now)
-        today = state["today_progress"]
-        if today["claimed_today"]:
-            raise ValueError("Today's daily target reward has already been claimed.")
-        if not today["eligible_to_claim"]:
-            raise ValueError(
-                f"Complete {today['target_tasks']} tasks ({today['tasks_completed_today']}/{today['target_tasks']}) "
-                f"and {today['target_sessions']} focus session ({today['sessions_completed_today']}/{today['target_sessions']}) today to claim."
-            )
+        async with self._user_lock(user_id):
+            ref_now = now or datetime.now(UTC)
+            state = await self.get_full_state(user_id, now=ref_now)
+            today = state["today_progress"]
+            if today["claimed_today"]:
+                raise ValueError("Today's daily target reward has already been claimed.")
+            if not today["eligible_to_claim"]:
+                raise ValueError(
+                    f"Complete {today['target_tasks']} tasks ({today['tasks_completed_today']}/{today['target_tasks']}) "
+                    f"and {today['target_sessions']} focus session ({today['sessions_completed_today']}/{today['target_sessions']}) today to claim."
+                )
 
-        prog = await self._store.get_or_create_progression(user_id)
-        prog = self._apply_streak_activity(prog, ref_now.date())
-        prog = prog.model_copy(
-            update={
-                "moki_coins": prog.moki_coins + DAILY_TARGET_REWARD_COINS,
-                "xp": prog.xp + 40,
-                "daily_target_claimed_date": today["date"],
-            }
-        )
-        saved = await self._store.save_progression(prog)
-        await self._notify(
-            user_id=user_id,
-            title="Daily Target Cleared",
-            message=f"Claimed +{DAILY_TARGET_REWARD_COINS} Moki Coins! Streak: {saved.current_streak} day(s).",
-            dedupe_key=f"daily_target:{user_id}:{today['date']}",
-        )
-        return saved, DAILY_TARGET_REWARD_COINS
+            prog = await self._store.get_or_create_progression(user_id)
+            prog = self._apply_streak_activity(prog, ref_now.date())
+            prog = prog.model_copy(
+                update={
+                    "moki_coins": prog.moki_coins + DAILY_TARGET_REWARD_COINS,
+                    "xp": prog.xp + 40,
+                    "daily_target_claimed_date": today["date"],
+                }
+            )
+            saved = await self._store.save_progression(prog)
+            self._record_ledger(
+                user_id=user_id,
+                event_type="daily_target_claimed",
+                coins_delta=DAILY_TARGET_REWARD_COINS,
+                xp_delta=40,
+                description=f"Daily target reward ({today['date']})",
+                idempotency_key=f"daily_target:{user_id}:{today['date']}",
+            )
+            await self._notify(
+                user_id=user_id,
+                title="Daily Target Cleared",
+                message=f"Claimed +{DAILY_TARGET_REWARD_COINS} Moki Coins! Streak: {saved.current_streak} day(s).",
+                dedupe_key=f"daily_target:{user_id}:{today['date']}",
+            )
+            return saved, DAILY_TARGET_REWARD_COINS
+
+    async def claim_weekly_challenge(
+        self,
+        user_id: str,
+        *,
+        now: datetime | None = None,
+    ) -> tuple[UserProgressionRecord, int]:
+        async with self._user_lock(user_id):
+            ref_now = now or datetime.now(UTC)
+            state = await self.get_full_state(user_id, now=ref_now)
+            weekly = state["weekly_challenge"]
+            if weekly["claimed_this_week"]:
+                raise ValueError("This week's challenge reward has already been claimed.")
+            if not weekly["eligible_to_claim"]:
+                raise ValueError(
+                    f"Complete {weekly['target_sessions']} focus sessions or {weekly['target_minutes']} focus minutes this week to claim."
+                )
+            coins_reward = int(weekly["coins_reward"])
+            xp_reward = int(weekly["xp_reward"])
+            prog = await self._store.get_or_create_progression(user_id)
+            prog = prog.model_copy(
+                update={
+                    "moki_coins": prog.moki_coins + coins_reward,
+                    "xp": prog.xp + xp_reward,
+                }
+            )
+            saved = await self._store.save_progression(prog)
+            self._claimed_weekly.setdefault(user_id, set()).add(weekly["week_key"])
+            self._record_ledger(
+                user_id=user_id,
+                event_type="weekly_challenge_claimed",
+                coins_delta=coins_reward,
+                xp_delta=xp_reward,
+                description=f"Weekly focus challenge ({weekly['week_key']})",
+                idempotency_key=f"weekly:{user_id}:{weekly['week_key']}",
+            )
+            await self._notify(
+                user_id=user_id,
+                title="Weekly Focus Challenge Complete",
+                message=f"Claimed +{coins_reward} Moki Coins and +{xp_reward} XP for {weekly['week_key']}!",
+                dedupe_key=f"weekly_challenge:{user_id}:{weekly['week_key']}",
+            )
+            return saved, coins_reward
 
     async def spin_coin_wheel(self, user_id: str) -> dict[str, Any]:
-        prog = await self._store.get_or_create_progression(user_id)
-        if prog.spin_tickets < 1:
-            raise ValueError("No spin tickets available yet. Complete 3 focus sessions or hit a 3-day streak milestone.")
+        async with self._user_lock(user_id):
+            prog = await self._store.get_or_create_progression(user_id)
+            if prog.spin_tickets < 1:
+                raise ValueError("No spin tickets available yet. Complete 3 focus sessions or hit a 3-day streak milestone.")
 
-        weights = [p[1] for p in SPIN_PRIZES]
-        chosen = self._rng.choices(SPIN_PRIZES, weights=weights, k=1)[0]
-        prize_id, _, label, value = chosen
+            weights = [p[1] for p in SPIN_PRIZES]
+            chosen = self._rng.choices(SPIN_PRIZES, weights=weights, k=1)[0]
+            prize_id, _, label, value = chosen
 
-        updates: dict[str, Any] = {"spin_tickets": prog.spin_tickets - 1}
-        if prize_id == "shield_1":
-            updates["streak_shields"] = prog.streak_shields + value
-        else:
-            updates["moki_coins"] = prog.moki_coins + value
+            updates: dict[str, Any] = {"spin_tickets": prog.spin_tickets - 1}
+            if prize_id == "shield_1":
+                updates["streak_shields"] = prog.streak_shields + value
+            else:
+                updates["moki_coins"] = prog.moki_coins + value
 
-        saved = await self._store.save_progression(prog.model_copy(update=updates))
-        await self._notify(
-            user_id=user_id,
-            title="Milestone Spin Reward",
-            message=f"You spun: {label}!",
-        )
-        return {
-            "prize_id": prize_id,
-            "label": label,
-            "value": value,
-            "progression": saved.model_dump(mode="json"),
-        }
+            saved = await self._store.save_progression(prog.model_copy(update=updates))
+            self._record_ledger(
+                user_id=user_id,
+                event_type="coin_spin",
+                coins_delta=0 if prize_id == "shield_1" else value,
+                shields_delta=value if prize_id == "shield_1" else 0,
+                description=f"Coin spin: {label}",
+                idempotency_key=f"spin:{user_id}:{uuid4().hex[:10]}",
+            )
+            await self._notify(
+                user_id=user_id,
+                title="Milestone Spin Reward",
+                message=f"You spun: {label}!",
+            )
+            return {
+                "prize_id": prize_id,
+                "label": label,
+                "value": value,
+                "progression": saved.model_dump(mode="json"),
+            }
 
     async def unlock_catalog_item(self, user_id: str, item_id: str) -> UserProgressionRecord:
-        item = CATALOG_MAP.get(item_id)
-        if item is None:
-            raise ValueError(f"Unknown catalog item '{item_id}'.")
+        async with self._user_lock(user_id):
+            item = CATALOG_MAP.get(item_id)
+            if item is None:
+                raise ValueError(f"Unknown catalog item '{item_id}'.")
 
-        prog = await self._store.get_or_create_progression(user_id)
-        if item_id in prog.owned_items:
-            return prog
+            prog = await self._store.get_or_create_progression(user_id)
+            if item_id in prog.owned_items:
+                return prog
 
-        if prog.moki_coins < item.price:
-            raise ValueError(f"Need {item.price} Moki Coins to unlock {item.name} (you have {prog.moki_coins}).")
+            if prog.moki_coins < item.price:
+                raise ValueError(f"Need {item.price} Moki Coins to unlock {item.name} (you have {prog.moki_coins}).")
 
-        new_owned = [*prog.owned_items, item_id]
-        updates: dict[str, Any] = {
-            "moki_coins": prog.moki_coins - item.price,
-            "owned_items": new_owned,
-        }
-        if item.kind == "theme":
-            updates["active_theme"] = item_id.removeprefix("theme:")
-        elif item.kind == "hat":
-            updates["equipped_hat"] = item_id
-        elif item.kind == "outfit":
-            updates["equipped_outfit"] = item_id
-        elif item.kind == "accessory":
-            updates["equipped_accessory"] = item_id
+            new_owned = [*prog.owned_items, item_id]
+            updates: dict[str, Any] = {
+                "moki_coins": prog.moki_coins - item.price,
+                "owned_items": new_owned,
+            }
+            if item.kind == "theme":
+                updates["active_theme"] = item_id.removeprefix("theme:")
+            elif item.kind == "hat":
+                updates["equipped_hat"] = item_id
+            elif item.kind == "outfit":
+                updates["equipped_outfit"] = item_id
+            elif item.kind == "accessory":
+                updates["equipped_accessory"] = item_id
 
-        saved = await self._store.save_progression(prog.model_copy(update=updates))
-        await self._notify(
-            user_id=user_id,
-            title="Unlocked in Moki Studio",
-            message=f"Unlocked & equipped {item.name}!",
-            dedupe_key=f"unlock:{user_id}:{item_id}",
-        )
-        return saved
+            saved = await self._store.save_progression(prog.model_copy(update=updates))
+            self._record_ledger(
+                user_id=user_id,
+                event_type="catalog_unlock",
+                coins_delta=-item.price,
+                description=f"Unlocked {item.name}",
+                idempotency_key=f"unlock:{user_id}:{item_id}",
+            )
+            await self._notify(
+                user_id=user_id,
+                title="Unlocked in Moki Studio",
+                message=f"Unlocked & equipped {item.name}!",
+                dedupe_key=f"unlock:{user_id}:{item_id}",
+            )
+            return saved
 
     async def equip_cosmetics(
         self,

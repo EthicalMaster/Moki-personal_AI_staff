@@ -140,6 +140,11 @@ class IntegrationPermissions(BaseModel):
     work_email: str | None = None
     work_email_kind: Literal["student", "organizational"] | None = None
     work_email_verified_at: datetime | None = None
+    gmail_oauth_connected: bool = False
+    gmail_oauth_email: str | None = None
+    gmail_oauth_scope: str | None = None
+    gmail_last_history_id: str | None = None
+    gmail_last_synced_at: datetime | None = None
 
 
 class OnboardingAnswerRecord(BaseModel):

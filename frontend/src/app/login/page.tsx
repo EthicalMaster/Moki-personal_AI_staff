@@ -11,6 +11,7 @@ import {
   initializeAuthSession,
   isLocalDevAuthEnabled,
   isSupabaseAuthConfigured,
+  requestPasswordReset,
   signInLocalDevWorkspace,
   signInWithEmail,
   signInWithGoogle,
@@ -45,7 +46,7 @@ declare global {
 
 export default function LoginPage() {
   const router = useRouter()
-  const [mode, setMode] = useState<'login' | 'signup'>('login')
+  const [mode, setMode] = useState<'login' | 'signup' | 'forgot'>('login')
   const [name, setName] = useState('')
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
@@ -54,6 +55,7 @@ export default function LoginPage() {
   const [info, setInfo] = useState<string | null>(null)
   const [user, setUser] = useState<AuthUser | null>(null)
   const [referralBanner, setReferralBanner] = useState<string | null>(null)
+  const [resetCooldown, setResetCooldown] = useState(0)
 
   const googleBtnRef = useRef<HTMLDivElement>(null)
   const supabaseReady = isSupabaseAuthConfigured()
@@ -66,6 +68,7 @@ export default function LoginPage() {
       const params = new URLSearchParams(window.location.search)
       const callbackError = params.get('error')
       if (callbackError) setError(callbackError)
+      if (params.get('mode') === 'forgot') setMode('forgot')
       const refCode = params.get('ref')?.trim().toUpperCase()
       if (refCode) {
         window.localStorage.setItem('moki_pending_referral_code', refCode)
@@ -76,6 +79,14 @@ export default function LoginPage() {
     void initializeAuthSession().then(setUser)
     return unsub
   }, [])
+
+  useEffect(() => {
+    if (resetCooldown <= 0) return
+    const timer = window.setInterval(() => {
+      setResetCooldown((sec) => (sec > 1 ? sec - 1 : 0))
+    }, 1000)
+    return () => window.clearInterval(timer)
+  }, [resetCooldown])
 
   useEffect(() => {
     if (user || !googleClientId || !googleBtnRef.current) return
@@ -147,7 +158,14 @@ export default function LoginPage() {
     setSubmitting(true)
 
     try {
-      if (mode === 'signup') {
+      if (mode === 'forgot') {
+        if (resetCooldown > 0) return
+        await requestPasswordReset(email)
+        setResetCooldown(60)
+        setInfo(
+          `If an account exists for ${email.trim().toLowerCase()}, a password reset link has been sent. Open it to set a new password.`,
+        )
+      } else if (mode === 'signup') {
         const res = await signUpWithEmail(name, email, password)
         if (res.needsEmailConfirmation) {
           setInfo('Account created! Check your email inbox to confirm your address before signing in.')
@@ -348,36 +366,71 @@ export default function LoginPage() {
                   />
                 </div>
 
-                <div>
-                  <label htmlFor="login-password" className="mb-1.5 block text-xs font-semibold text-plum">
-                    Password
-                  </label>
-                  <input
-                    id="login-password"
-                    type="password"
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    placeholder="At least 6 characters"
-                    required
-                    minLength={6}
-                    className="w-full rounded-2xl border border-input bg-ivory px-4 py-2.5 text-sm text-plum focus:outline-none focus:ring-4 focus:ring-lavender/50"
-                  />
-                </div>
+                {mode !== 'forgot' && (
+                  <div>
+                    <div className="mb-1.5 flex items-center justify-between gap-2">
+                      <label htmlFor="login-password" className="block text-xs font-semibold text-plum">
+                        Password
+                      </label>
+                      {mode === 'login' && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setMode('forgot')
+                            setError(null)
+                            setInfo(null)
+                          }}
+                          className="text-xs font-medium text-plum-soft underline-offset-2 hover:text-plum hover:underline"
+                        >
+                          Forgot password?
+                        </button>
+                      )}
+                    </div>
+                    <input
+                      id="login-password"
+                      type="password"
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      placeholder="At least 6 characters"
+                      required
+                      minLength={6}
+                      className="w-full rounded-2xl border border-input bg-ivory px-4 py-2.5 text-sm text-plum focus:outline-none focus:ring-4 focus:ring-lavender/50"
+                    />
+                  </div>
+                )}
 
                 <button
                   type="submit"
-                  disabled={submitting}
+                  disabled={submitting || (mode === 'forgot' && resetCooldown > 0)}
                   className="w-full rounded-full bg-plum py-3 text-sm font-semibold text-ivory shadow-soft transition-all hover:-translate-y-0.5 disabled:opacity-50"
                 >
                   {submitting
                     ? 'Please wait…'
-                    : mode === 'signup'
-                      ? 'Create Account'
-                      : 'Sign In'}
+                    : mode === 'forgot'
+                      ? resetCooldown > 0
+                        ? `Wait ${resetCooldown}s before resending`
+                        : 'Send Password Reset Email'
+                      : mode === 'signup'
+                        ? 'Create Account'
+                        : 'Sign In'}
                 </button>
+
+                {mode === 'forgot' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMode('login')
+                      setError(null)
+                      setInfo(null)
+                    }}
+                    className="w-full rounded-full border border-border bg-ivory py-2 text-xs font-semibold text-plum hover:bg-muted"
+                  >
+                    Back to Sign In
+                  </button>
+                )}
               </form>
 
-              {(supabaseReady || googleClientId || localDevReady) && (
+              {(supabaseReady || googleClientId || localDevReady) && mode !== 'forgot' && (
                 <div className="my-5 flex items-center gap-3 text-xs text-plum-soft">
                   <span className="h-px flex-1 bg-border" />
                   <span>OR</span>
@@ -385,33 +438,41 @@ export default function LoginPage() {
                 </div>
               )}
 
-              <div className="space-y-2.5">
-                {supabaseReady && (
-                  <button
-                    type="button"
-                    disabled={submitting}
-                    onClick={() => void handleSupabaseGoogle()}
-                    className="flex w-full items-center justify-center gap-2 rounded-full border border-border bg-white px-4 py-2.5 text-sm font-semibold text-plum shadow-soft transition-colors hover:bg-muted disabled:opacity-50"
-                  >
-                    <ShieldCheck className="size-4 text-[#5e44c7]" aria-hidden="true" />
-                    Continue with Google (Supabase OAuth)
-                  </button>
-                )}
+              {mode !== 'forgot' && (
+                <div className="space-y-2.5">
+                  {supabaseReady && (
+                    <button
+                      type="button"
+                      disabled={submitting}
+                      onClick={() => void handleSupabaseGoogle()}
+                      className="flex w-full items-center justify-center gap-2 rounded-full border border-border bg-white px-4 py-2.5 text-sm font-semibold text-plum shadow-soft transition-colors hover:bg-muted disabled:opacity-50"
+                    >
+                      <ShieldCheck className="size-4 text-[#5e44c7]" aria-hidden="true" />
+                      Continue with Google (Supabase OAuth)
+                    </button>
+                  )}
 
-                {googleClientId && (
-                  <div ref={googleBtnRef} className="flex min-h-11 justify-center" />
-                )}
+                  {googleClientId && (
+                    <div ref={googleBtnRef} className="flex min-h-11 justify-center" />
+                  )}
 
-                {localDevReady && (
-                  <button
-                    type="button"
-                    onClick={handleLocalDevContinue}
-                    className="w-full rounded-full bg-butter/80 px-4 py-2.5 text-sm font-semibold text-plum transition-colors hover:bg-butter"
-                  >
-                    Continue with Local Dev Workspace
-                  </button>
-                )}
-              </div>
+                  {supabaseReady && (
+                    <p className="px-2 text-center font-rounded text-[11px] text-plum-soft">
+                      Google Sign-In verifies identity only — Gmail and Calendar access require separate explicit consent inside Moki.
+                    </p>
+                  )}
+
+                  {localDevReady && (
+                    <button
+                      type="button"
+                      onClick={handleLocalDevContinue}
+                      className="w-full rounded-full bg-butter/80 px-4 py-2.5 text-sm font-semibold text-plum transition-colors hover:bg-butter"
+                    >
+                      Continue with Local Dev Workspace
+                    </button>
+                  )}
+                </div>
+              )}
 
               {error && (
                 <div

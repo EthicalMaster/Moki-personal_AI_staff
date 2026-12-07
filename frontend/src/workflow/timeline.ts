@@ -34,8 +34,11 @@ export type ExecutionTimelineState = {
   tasks: TimelineTaskStep[]
   activeAgents: AgentRoleId[]
   latestNarration?: string
+  contextSources?: Array<{ source: string; count?: number; detail?: string }>
+  phaseLabel?: string
   isComplete: boolean
   hasRevisions: boolean
+  isPartiallyCompleted?: boolean
 }
 
 export function mapSpecialistToRoleId(raw?: string): AgentRoleId | null {
@@ -70,6 +73,9 @@ export function deriveExecutionTimeline(
   let executionMode: string | undefined
   let latestNarration: string | undefined
   let hasRevisions = false
+  let contextSources: ExecutionTimelineState['contextSources']
+  let phaseLabel: string | undefined
+  let isPartiallyCompleted = false
 
   for (const evt of ordered) {
     const data = evt.data
@@ -80,9 +86,49 @@ export function deriveExecutionTimeline(
 
     switch (evt.type) {
       case 'request_understood': {
+        phaseLabel = 'Understanding request'
         if (typeof data.summary === 'string' && data.summary.trim()) {
           understoodSummary = data.summary.trim()
         }
+        if (Array.isArray(data.context_sources)) {
+          contextSources = data.context_sources
+            .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+            .map((item) => ({
+              source: typeof item.source === 'string' ? item.source : 'context',
+              count: typeof item.count === 'number' ? item.count : undefined,
+              detail: typeof item.detail === 'string' ? item.detail : undefined,
+            }))
+        }
+        break
+      }
+
+      case 'context_retrieved': {
+        phaseLabel = 'Context retrieved'
+        if (Array.isArray(data.context_sources)) {
+          contextSources = data.context_sources
+            .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+            .map((item) => ({
+              source: typeof item.source === 'string' ? item.source : 'context',
+              count: typeof item.count === 'number' ? item.count : undefined,
+              detail: typeof item.detail === 'string' ? item.detail : undefined,
+            }))
+        }
+        break
+      }
+
+      case 'waiting_for_approval': {
+        phaseLabel = 'Waiting for approval'
+        break
+      }
+
+      case 'applying_changes': {
+        phaseLabel = 'Applying approved change'
+        break
+      }
+
+      case 'partially_completed': {
+        phaseLabel = 'Partially completed'
+        isPartiallyCompleted = true
         break
       }
 
@@ -315,7 +361,10 @@ export function deriveExecutionTimeline(
     tasks,
     activeAgents: isComplete ? [] : Array.from(activeSet),
     latestNarration,
+    contextSources,
+    phaseLabel,
     isComplete,
     hasRevisions,
+    isPartiallyCompleted,
   }
 }

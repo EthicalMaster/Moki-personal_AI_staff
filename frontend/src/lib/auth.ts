@@ -405,3 +405,58 @@ export async function signOutAuth(): Promise<void> {
   }
   saveLocalStorageSession(null)
 }
+
+export async function requestPasswordReset(email: string): Promise<void> {
+  const cleanEmail = email.trim().toLowerCase()
+  if (!cleanEmail || !cleanEmail.includes('@')) {
+    throw new Error('Please enter a valid email address.')
+  }
+
+  const supabase = getSupabaseBrowserClient()
+  if (!supabase) {
+    throw new Error(
+      'Password reset emails require Supabase Auth (NEXT_PUBLIC_SUPABASE_URL and NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY).',
+    )
+  }
+
+  const redirectTo =
+    typeof window !== 'undefined'
+      ? `${window.location.origin}/auth/callback?next=/auth/reset-password&type=recovery`
+      : undefined
+  const { error } = await supabase.auth.resetPasswordForEmail(cleanEmail, {
+    redirectTo,
+  })
+  if (error) {
+    const lower = error.message.toLowerCase()
+    if (lower.includes('rate limit') || lower.includes('too many') || error.status === 429) {
+      throw new Error(
+        'Email rate limit reached on Supabase Auth (built-in SMTP allows only a few emails per hour). Wait a bit before requesting another link, configure Custom SMTP in Supabase for production, or sign in with Google if your account uses Google Sign-In.',
+      )
+    }
+    throw new Error(error.message)
+  }
+}
+
+export async function updateAccountPassword(newPassword: string): Promise<void> {
+  if (!newPassword || newPassword.length < 6) {
+    throw new Error('New password must be at least 6 characters.')
+  }
+
+  const supabase = getSupabaseBrowserClient()
+  if (!supabase) {
+    throw new Error('Password updates require an active Supabase Auth configuration.')
+  }
+
+  const { data: sessionData } = await supabase.auth.getSession()
+  if (!sessionData.session) {
+    throw new Error(
+      'Your password recovery session has expired or is missing. Please request a fresh reset email.',
+    )
+  }
+
+  const { error } = await supabase.auth.updateUser({ password: newPassword })
+  if (error) {
+    throw new Error(error.message)
+  }
+  await initializeAuthSession()
+}

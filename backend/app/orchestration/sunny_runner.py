@@ -9,11 +9,14 @@ from datetime import UTC, date, datetime, timedelta
 from typing import Any
 from uuid import uuid4
 
+from app.agents.scheduling import TaskScheduler
 from app.agents.scheduling.weekly_planner import WeeklyPlanner
 from app.services.ai_provider import AIProviderService
 from app.services.org_mail import (
+    detect_notice_impacts_on_tasks,
     extract_schedule_items_from_notifications,
     extract_schedule_items_from_org_sources,
+    filter_organizational_messages,
     validate_organizational_email,
 )
 from app.storage.interfaces import NotificationStore, ProfileStore, TaskRepository
@@ -56,6 +59,81 @@ class SunnyRunner:
     ) -> None:
         """Attach or update the async notification callback."""
         self._notify = callback
+
+    @staticmethod
+    def audit_plan_with_pip(
+        *,
+        existing_tasks: list[dict[str, Any]],
+        scheduled_tasks: list[dict[str, Any]],
+        flagged_tasks: list[dict[str, Any]] | None = None,
+        duplicate_count: int = 0,
+    ) -> dict[str, Any]:
+        """Pip audits Sunny's proposed blocks against existing commitments, duplicates, and manual edits."""
+        scheduler = TaskScheduler(existing_tasks)
+        existing_by_id = {t.get("id"): t for t in existing_tasks if t.get("id")}
+        existing_titles = {
+            " ".join(str(t.get("title") or "").lower().split()): t
+            for t in existing_tasks
+            if t.get("status") != "completed"
+        }
+
+        conflicts: list[dict[str, Any]] = []
+        protected_blocks: list[dict[str, Any]] = list(flagged_tasks or [])
+        dup_skips = duplicate_count
+        new_count = 0
+        update_count = 0
+
+        for item in scheduled_tasks:
+            tid = item.get("id")
+            norm_title = " ".join(str(item.get("title") or "").lower().split())
+            if item.get("is_new"):
+                if norm_title in existing_titles:
+                    dup_skips += 1
+                    item["_duplicate_of"] = existing_titles[norm_title].get("id")
+                else:
+                    new_count += 1
+            elif tid in existing_by_id:
+                existing = existing_by_id[tid]
+                if existing.get("manual_edited") and (
+                    existing.get("start") and str(existing.get("start")) != str(item.get("start"))
+                ):
+                    protected_blocks.append(
+                        {
+                            "task_id": tid,
+                            "task_title": existing.get("title"),
+                            "reason": "Manually edited by user — kept protected unless approved explicitly.",
+                        }
+                    )
+                update_count += 1
+
+            s_iso = _to_iso(item.get("start"))
+            e_iso = _to_iso(item.get("end"))
+            if s_iso and e_iso:
+                other = [t for t in existing_tasks if t.get("id") != tid]
+                check = TaskScheduler(other).add_task(
+                    str(item.get("title") or "Task"),
+                    s_iso,
+                    e_iso,
+                    _to_iso(item.get("deadline")),
+                )
+                if check["status"] == "clash":
+                    conflicts.append(
+                        {
+                            "task_id": tid,
+                            "task_title": item.get("title"),
+                            "clashes_with": [c.get("title") for c in check["clashes"]],
+                        }
+                    )
+
+        return {
+            "collaborators": ["sunny", "pip"],
+            "checked_existing_count": len(existing_tasks),
+            "new_blocks_count": new_count,
+            "update_count": update_count,
+            "duplicate_skipped_count": dup_skips,
+            "manual_review_flagged": protected_blocks,
+            "conflicts": conflicts,
+        }
 
     async def create_weekly_plan(
         self,
@@ -151,6 +229,10 @@ class SunnyRunner:
 
         plan["schedule_style"] = schedule_style
         plan["notification_deadlines_found"] = len(notif_candidates)
+        plan["pip_audit"] = self.audit_plan_with_pip(
+            existing_tasks=tasks,
+            scheduled_tasks=plan.get("scheduled_tasks", []),
+        )
 
         if allow_polite_empty and len(plan.get("scheduled_tasks", [])) == 0:
             unscheduled = plan.get("unscheduled_tasks", [])
@@ -230,8 +312,9 @@ class SunnyRunner:
         messages: list[dict[str, str]],
         ics_or_notice_text: str = "",
         start_date: date | None = None,
+        horizon_days: int = 14,
     ) -> dict[str, Any]:
-        """Generate a Sunny weekly proposal from verified student/organizational emails ONLY."""
+        """Generate a collaborative Sunny + Pip proposal from verified student/org emails ONLY."""
         if self._profiles is None:
             raise ValueError("Profile store is required for organizational email verification.")
 
@@ -245,6 +328,7 @@ class SunnyRunner:
 
         existing_tasks = await self._tasks.list_for_user(owner_id)
         routines = await self._tasks.list_routines_for_user(owner_id)
+        approved_msgs, _ = filter_organizational_messages(list(messages))
         extracted_items, filtered_personal_count = await extract_schedule_items_from_org_sources(
             messages=messages,
             ics_or_notice_text=ics_or_notice_text,
@@ -252,11 +336,19 @@ class SunnyRunner:
             existing_tasks=existing_tasks,
             ai_provider=self._ai_provider,
         )
+        impact = detect_notice_impacts_on_tasks(
+            extracted_items=extracted_items,
+            approved_msgs=approved_msgs,
+            existing_tasks=existing_tasks,
+        )
+        safe_items = impact["safe_items"]
+        duplicate_items = impact["duplicate_items"]
+        flagged_tasks = impact["flagged_tasks"]
 
         new_fixed_scheduled: list[dict[str, Any]] = []
         new_flexible_candidates: list[dict[str, Any]] = []
 
-        for item in extracted_items:
+        for item in safe_items:
             task_id = f"task-{uuid4().hex[:10]}"
             start_iso = _to_iso(item.get("start"))
             end_iso = _to_iso(item.get("end"))
@@ -272,6 +364,9 @@ class SunnyRunner:
                         "date": start_iso[:10],
                         "deadline": _to_iso(item.get("deadline")),
                         "source_subject": item.get("source_subject"),
+                        "source_fingerprint": item.get("source_fingerprint"),
+                        "source_message_id": item.get("source_message_id"),
+                        "change_kind": item.get("change_kind", "new"),
                         "is_new": True,
                     }
                 )
@@ -286,6 +381,9 @@ class SunnyRunner:
                         "duration_minutes": int(item.get("duration_minutes") or 60),
                         "deadline": _to_iso(item.get("deadline")),
                         "source_subject": item.get("source_subject"),
+                        "source_fingerprint": item.get("source_fingerprint"),
+                        "source_message_id": item.get("source_message_id"),
+                        "change_kind": item.get("change_kind", "new"),
                         "is_new": True,
                     }
                 )
@@ -304,6 +402,8 @@ class SunnyRunner:
             tasks=combined_tasks,
             routines=routines,
             start_date=anchor_date,
+            horizon_days=horizon_days,
+            rolling=horizon_days > 7,
         )
 
         # Attach new fixed institutional events directly into proposed scheduled_tasks cleanly.
@@ -320,9 +420,20 @@ class SunnyRunner:
         plan["source_email"] = verified_email
         plan["work_email_kind"] = email_kind
         plan["filtered_personal_count"] = filtered_personal_count
+        plan["flagged_tasks"] = flagged_tasks
+        plan["pip_audit"] = self.audit_plan_with_pip(
+            existing_tasks=existing_tasks,
+            scheduled_tasks=plan.get("scheduled_tasks", []),
+            flagged_tasks=flagged_tasks,
+            duplicate_count=len(duplicate_items),
+        )
 
-        if len(extracted_items) == 0 or len(plan.get("scheduled_tasks", [])) == 0:
-            if filtered_personal_count > 0 and len(extracted_items) == 0:
+        if len(safe_items) == 0 and len(flagged_tasks) == 0:
+            if len(duplicate_items) > 0:
+                polite_msg = (
+                    f"All {len(duplicate_items)} institutional item(s) from {verified_email} are already tracked in your workspace — no duplicate tasks created."
+                )
+            elif filtered_personal_count > 0:
                 polite_msg = (
                     f"Only personal mail was detected ({filtered_personal_count} item(s) blocked by your privacy policy), "
                     f"so nothing from {verified_email} needed to be added to your schedule."
@@ -343,6 +454,8 @@ class SunnyRunner:
                 "filtered_personal_count": filtered_personal_count,
             }
 
+        # Flag affected manual/existing tasks ONLY upon approval or immediately attach review notice?
+        # Keep existing tasks unmutated until user explicitly approves!
         proposal_id = f"sunny-{uuid4().hex}"
         proposal = {
             "proposal_id": proposal_id,
@@ -455,6 +568,8 @@ class SunnyRunner:
                 if not task_id or start_iso is None or end_iso is None:
                     continue
                 if task.get("is_new") and task_id not in existing_ids:
+                    if task.get("_duplicate_of"):
+                        continue
                     await self._tasks.add_for_user(
                         owner_id,
                         {
@@ -470,15 +585,31 @@ class SunnyRunner:
                             "agent": "planner",
                             "status": "pending",
                             "created_at": datetime.now(UTC).isoformat(),
+                            "source_fingerprint": task.get("source_fingerprint"),
+                            "source_notice_id": task.get("source_message_id"),
                         },
                     )
                     created_count += 1
                 elif task_id in existing_ids:
+                    existing_match = next((t for t in existing if t.get("id") == task_id), None)
+                    # Never silently overwrite manually edited task times
+                    if existing_match and existing_match.get("manual_edited") and existing_match.get("start"):
+                        continue
                     updates.append(
                         {
                             "id": task_id,
                             "start": start_iso,
                             "end": end_iso,
+                        }
+                    )
+
+            for flagged in plan.get("flagged_tasks") or []:
+                fid = flagged.get("task_id")
+                if fid in existing_ids and flagged.get("reason"):
+                    updates.append(
+                        {
+                            "id": fid,
+                            "needs_review_reason": str(flagged["reason"])[:300],
                         }
                     )
 

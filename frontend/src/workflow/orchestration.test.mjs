@@ -117,3 +117,28 @@ test('mapSpecialistToRoleId maps backend specialist identifiers cleanly', () => 
   assert.equal(mapSpecialistToRoleId('sunny'), 'planner')
   assert.equal(mapSpecialistToRoleId('unknown'), null)
 })
+
+test('deriveExecutionTimeline captures context retrieval, waiting approval, applying, and partial completion', () => {
+  const events = [
+    { run_id: 'r2', seq: 1, type: 'request_understood', data: { summary: 'Understood.' } },
+    {
+      run_id: 'r2',
+      seq: 2,
+      type: 'context_retrieved',
+      data: {
+        context_sources: [
+          { source: 'workspace_tasks', count: 3 },
+          { source: 'memory_centre', count: 2 },
+        ],
+      },
+    },
+    { run_id: 'r2', seq: 3, type: 'waiting_for_approval', data: { summary: 'Awaiting your approval' } },
+    { run_id: 'r2', seq: 4, type: 'applying_changes', data: { summary: 'Applying change' } },
+    { run_id: 'r2', seq: 5, type: 'partially_completed', data: { summary: 'Partial notes' } },
+  ]
+  const state = deriveExecutionTimeline(events, 'completed')
+  assert.equal(state.contextSources?.length, 2)
+  assert.equal(state.contextSources?.[0]?.source, 'workspace_tasks')
+  assert.equal(state.isPartiallyCompleted, true)
+  assert.equal(state.phaseLabel, 'Partially completed')
+})

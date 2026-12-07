@@ -155,6 +155,21 @@ async def claim_daily_target(
 
 
 @router.post(
+    "/progression/weekly-challenge/claim",
+    responses={400: {"model": ErrorResponse}, 401: {"model": ErrorResponse}},
+)
+async def claim_weekly_challenge(
+    principal: Principal = Depends(get_current_principal),
+    service: ProgressionService = Depends(get_progression_service),
+) -> dict[str, Any]:
+    try:
+        prog, reward = await service.claim_weekly_challenge(principal.user_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"reward_coins": reward, "progression": prog.model_dump(mode="json")}
+
+
+@router.post(
     "/progression/unlock",
     responses={400: {"model": ErrorResponse}, 401: {"model": ErrorResponse}},
 )

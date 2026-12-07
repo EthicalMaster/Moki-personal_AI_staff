@@ -150,17 +150,37 @@ export function AgentsView() {
 
           <div className="flex shrink-0 flex-wrap gap-2">
             {sageUnlocked ? (
-              <button
-                type="button"
-                disabled={!!thinking}
-                onClick={() => {
-                  sendMessage('/sage Help me master my hardest subject with an active-recall quiz')
-                  setView('chat')
-                }}
-                className="rounded-full bg-plum px-5 py-2.5 text-sm font-semibold text-ivory transition-transform hover:-translate-y-0.5 disabled:opacity-40"
-              >
-                Study with Sage
-              </button>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  disabled={!!thinking}
+                  onClick={() => {
+                    sendMessage('/sage Help me master my hardest subject with an active-recall quiz')
+                    setView('chat')
+                  }}
+                  className="rounded-full bg-plum px-5 py-2.5 text-sm font-semibold text-ivory transition-transform hover:-translate-y-0.5 disabled:opacity-40"
+                >
+                  Study with Sage
+                </button>
+                <button
+                  type="button"
+                  disabled={!!thinking}
+                  onClick={() => {
+                    sendMessage('/sage Summarize my uploaded study notes and build a spaced revision plan')
+                    setView('chat')
+                  }}
+                  className="rounded-full border border-border bg-white px-4 py-2.5 text-sm font-semibold text-plum transition-colors hover:bg-ivory disabled:opacity-40"
+                >
+                  Revision Plan
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setView('memory')}
+                  className="rounded-full border border-border bg-white px-4 py-2.5 text-sm font-medium text-plum transition-colors hover:bg-ivory"
+                >
+                  Upload Notes
+                </button>
+              </div>
             ) : sageReq?.eligible ? (
               <button
                 type="button"

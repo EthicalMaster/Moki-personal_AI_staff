@@ -28,11 +28,13 @@ from app.orchestration import MokiRunRunner
 from app.orchestration.onboarding import OnboardingEngine
 from app.orchestration.sunny_runner import SunnyRunner
 from app.services.ai_provider import AIProviderService
+from app.services.gmail_service import GmailNoticeService
 from app.services.notifications import NotificationService
 from app.services.progression import ProgressionService
 from app.security import (
     MaxRequestBodyMiddleware,
     RateLimitMiddleware,
+    RequestCorrelationMiddleware,
     SecurityHeadersMiddleware,
     TokenVerifier,
     build_token_verifier,
@@ -251,6 +253,13 @@ def create_app(
         notification_store=resolved_notification_store,
     )
 
+    resolved_gmail_service = GmailNoticeService(
+        client_id=resolved_settings.google_oauth_client_id,
+        client_secret=_read_secret(resolved_settings.google_oauth_client_secret),
+        redirect_uri=resolved_settings.google_gmail_redirect_uri,
+        scope=resolved_settings.gmail_oauth_scopes,
+    )
+
     resolved_onboarding_engine = OnboardingEngine(
         profile_store=resolved_profile_store,
         ai_provider=resolved_ai_provider,
@@ -340,6 +349,7 @@ def create_app(
     app.state.progression_service = resolved_progression_service
     app.state.runner = resolved_runner
     app.state.sunny_runner = resolved_sunny_runner
+    app.state.gmail_service = resolved_gmail_service
     app.state.ai_provider = resolved_ai_provider
     app.state.scout_agent = resolved_scout_agent
     app.state.echo_agent = resolved_echo_agent
@@ -357,6 +367,7 @@ def create_app(
             ai_requests_per_minute=resolved_settings.rate_limit_ai_requests_per_minute,
         )
     app.add_middleware(SecurityHeadersMiddleware)
+    app.add_middleware(RequestCorrelationMiddleware)
 
     app.add_middleware(
         CORSMiddleware,

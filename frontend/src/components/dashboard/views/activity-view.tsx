@@ -54,6 +54,7 @@ export function ActivityView() {
     abandonFocus,
     spinWheel,
     claimDailyTargetReward,
+    claimWeeklyChallengeReward,
     submitReferralCode,
   } = useMoki()
 
@@ -764,6 +765,113 @@ export function ActivityView() {
           )}
         </Card>
       </div>
+
+      {/* Weekly Challenge, Milestones & Reward Ledger */}
+      {(progressionState?.weekly_challenge ||
+        (progressionState?.milestones?.length ?? 0) > 0 ||
+        (progressionState?.reward_history?.length ?? 0) > 0) && (
+        <div className="mt-6 grid gap-6 lg:grid-cols-3">
+          {progressionState?.weekly_challenge && (
+            <Card className="p-5">
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="font-serif text-lg text-plum">Weekly Challenge</h2>
+                <span className="rounded-full bg-lavender/60 px-2.5 py-0.5 font-rounded text-[11px] font-medium text-plum">
+                  {progressionState.weekly_challenge.week_key}
+                </span>
+              </div>
+              <p className="mt-1.5 text-xs text-plum-soft">
+                Complete {progressionState.weekly_challenge.target_sessions} focus sprints or{' '}
+                {progressionState.weekly_challenge.target_minutes} focus min this week to earn +
+                {progressionState.weekly_challenge.coins_reward} Coins &amp; +
+                {progressionState.weekly_challenge.xp_reward} XP.
+              </p>
+              <div className="mt-3 space-y-1.5 text-xs text-plum">
+                <p>
+                  Sessions:{' '}
+                  <strong>
+                    {progressionState.weekly_challenge.sessions_completed}/
+                    {progressionState.weekly_challenge.target_sessions}
+                  </strong>
+                </p>
+                <p>
+                  Minutes:{' '}
+                  <strong>
+                    {progressionState.weekly_challenge.minutes_focused}/
+                    {progressionState.weekly_challenge.target_minutes} min
+                  </strong>
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={
+                  progressionState.weekly_challenge.claimed_this_week ||
+                  !progressionState.weekly_challenge.eligible_to_claim
+                }
+                onClick={() => void claimWeeklyChallengeReward()}
+                className="mt-4 w-full rounded-full bg-plum py-2 text-xs font-semibold text-ivory disabled:opacity-45"
+              >
+                {progressionState.weekly_challenge.claimed_this_week
+                  ? 'Weekly Challenge Claimed'
+                  : progressionState.weekly_challenge.eligible_to_claim
+                    ? `Claim +${progressionState.weekly_challenge.coins_reward} Coins`
+                    : 'Keep Focusing'}
+              </button>
+            </Card>
+          )}
+
+          {progressionState?.milestones && progressionState.milestones.length > 0 && (
+            <Card className="p-5">
+              <h2 className="font-serif text-lg text-plum">Milestones</h2>
+              <ul className="mt-3 space-y-2">
+                {progressionState.milestones.map((m) => (
+                  <li
+                    key={m.id}
+                    className="flex items-center justify-between gap-2 rounded-xl bg-ivory px-3 py-2 text-xs text-plum"
+                  >
+                    <span className={cn(m.unlocked && 'font-semibold')}>
+                      {m.unlocked ? '✓ ' : ''}
+                      {m.title}
+                    </span>
+                    <span className="font-rounded text-[11px] text-plum-soft">
+                      {m.progress}/{m.target}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </Card>
+          )}
+
+          <Card className="p-5">
+            <h2 className="font-serif text-lg text-plum">Reward Ledger</h2>
+            <p className="mt-1 text-xs text-plum-soft">
+              Authoritative backend audit of Coins, XP, and Shield changes.
+            </p>
+            {progressionState?.reward_history && progressionState.reward_history.length > 0 ? (
+              <ul className="mt-3 max-h-44 space-y-1.5 overflow-y-auto pr-1">
+                {progressionState.reward_history.slice(0, 8).map((item) => (
+                  <li
+                    key={item.id}
+                    className="flex items-center justify-between gap-2 rounded-xl bg-ivory px-3 py-2 text-xs text-plum"
+                  >
+                    <span className="truncate">{item.description}</span>
+                    <span className="shrink-0 font-rounded font-semibold">
+                      {item.coins_delta !== 0
+                        ? `${item.coins_delta > 0 ? '+' : ''}${item.coins_delta}c`
+                        : ''}
+                      {item.xp_delta ? ` +${item.xp_delta}xp` : ''}
+                      {item.shields_delta ? ` +${item.shields_delta}🛡️` : ''}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="mt-4 rounded-xl bg-ivory p-3 text-xs text-plum-soft">
+                Complete a focus sprint, task, or spin to populate your ledger.
+              </p>
+            )}
+          </Card>
+        </div>
+      )}
     </div>
   )
 }
