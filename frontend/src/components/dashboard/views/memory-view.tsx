@@ -203,7 +203,7 @@ export function MemoryView() {
       />
 
       {error && (
-        <p role="alert" className="mb-4 rounded-2xl border border-destructive/30 bg-peach/40 px-4 py-2.5 text-xs text-plum">
+        <p role="status" className="mb-4 rounded-2xl border border-[#e7d4a8] bg-butter/35 px-4 py-2.5 text-xs text-plum">
           {error}
         </p>
       )}

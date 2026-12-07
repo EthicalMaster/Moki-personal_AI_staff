@@ -67,10 +67,19 @@ def _task_row_to_dict(row: dict[str, Any]) -> dict[str, Any]:
     return task
 
 
+def _is_non_unique_short_id(raw_id: Any) -> bool:
+    if not isinstance(raw_id, str) or not raw_id.strip():
+        return True
+    cleaned = raw_id.strip()
+    return len(cleaned) <= 6 and cleaned.startswith("T") and cleaned[1:].isdigit()
+
+
 def _task_dict_to_row(user_id: str, task: dict[str, Any]) -> dict[str, Any]:
     now_iso = datetime.now(UTC).isoformat()
+    raw_id = task.get("id")
+    task_id = f"task-{uuid4().hex[:12]}" if _is_non_unique_short_id(raw_id) else str(raw_id)
     row: dict[str, Any] = {
-        "id": task.get("id") or f"task-{uuid4().hex[:10]}",
+        "id": task_id,
         "user_id": user_id,
         "title": str(task.get("title") or "").strip() or "Untitled task",
         "note": task.get("note"),
@@ -149,20 +158,47 @@ class SupabaseTaskRepository:
         rows = resp.json()
         return [_task_row_to_dict(row) for row in rows] if isinstance(rows, list) else []
 
-    async def add_for_user(self, user_id: str, task: dict[str, Any]) -> None:
-        row = _task_dict_to_row(user_id, task)
+    async def _post_with_retry_on_schema_or_pk(
+        self,
+        table: str,
+        row: dict[str, Any],
+        *,
+        extended_cols: set[str] | None = None,
+        id_prefix: str = "item",
+    ) -> httpx.Response:
         resp = await self._client.post(
-            f"{self._rest_url}/workspace_tasks",
+            f"{self._rest_url}/{table}",
             json=row,
             headers={"Prefer": "return=representation"},
         )
-        if resp.status_code == 400 and any(k in row for k in _EXTENDED_TASK_COLUMNS):
+        if resp.status_code == 400 and extended_cols and any(k in row for k in extended_cols):
+            row = {k: v for k, v in row.items() if k not in extended_cols}
             resp = await self._client.post(
-                f"{self._rest_url}/workspace_tasks",
-                json=_strip_extended_task_cols(row),
+                f"{self._rest_url}/{table}",
+                json=row,
                 headers={"Prefer": "return=representation"},
             )
+        if resp.status_code == 409:
+            row = {**row, "id": f"{id_prefix}-{uuid4().hex[:12]}"}
+            resp = await self._client.post(
+                f"{self._rest_url}/{table}",
+                json=row,
+                headers={"Prefer": "return=representation"},
+            )
+        return resp
+
+    async def add_for_user(self, user_id: str, task: dict[str, Any]) -> None:
+        row = _task_dict_to_row(user_id, task)
+        resp = await self._post_with_retry_on_schema_or_pk(
+            "workspace_tasks",
+            row,
+            extended_cols=_EXTENDED_TASK_COLUMNS,
+            id_prefix="task",
+        )
         resp.raise_for_status()
+        rows = resp.json()
+        if isinstance(rows, list) and rows and isinstance(rows[0], dict) and rows[0].get("id"):
+            task["id"] = rows[0]["id"]
 
     async def update_tasks_for_user(
         self,
@@ -234,7 +270,7 @@ class SupabaseTaskRepository:
 
     async def add_routine_for_user(self, user_id: str, routine: dict[str, Any]) -> None:
         row = {
-            "id": routine.get("id") or f"routine-{uuid4().hex[:10]}",
+            "id": routine.get("id") or f"routine-{uuid4().hex[:12]}",
             "user_id": user_id,
             "title": routine["title"],
             "days": list(routine.get("days") or []),
@@ -242,10 +278,10 @@ class SupabaseTaskRepository:
             "end_time": routine["end_time"],
             "created_at": datetime.now(UTC).isoformat(),
         }
-        resp = await self._client.post(
-            f"{self._rest_url}/workspace_routines",
-            json=row,
-            headers={"Prefer": "return=representation"},
+        resp = await self._post_with_retry_on_schema_or_pk(
+            "workspace_routines",
+            row,
+            id_prefix="routine",
         )
         resp.raise_for_status()
 
@@ -289,18 +325,12 @@ class SupabaseTaskRepository:
             if opt_col in memory and memory[opt_col] is not None:
                 record[opt_col] = _serialize_json_safe(memory[opt_col])
 
-        resp = await self._client.post(
-            f"{self._rest_url}/workspace_memories",
-            json=record,
-            headers={"Prefer": "return=representation"},
+        resp = await self._post_with_retry_on_schema_or_pk(
+            "workspace_memories",
+            record,
+            extended_cols=_EXTENDED_MEMORY_COLUMNS,
+            id_prefix="mem",
         )
-        if resp.status_code == 400 and any(k in record for k in _EXTENDED_MEMORY_COLUMNS):
-            core_record = {k: v for k, v in record.items() if k not in _EXTENDED_MEMORY_COLUMNS}
-            resp = await self._client.post(
-                f"{self._rest_url}/workspace_memories",
-                json=core_record,
-                headers={"Prefer": "return=representation"},
-            )
         resp.raise_for_status()
         rows = resp.json()
         if isinstance(rows, list) and rows:
@@ -379,10 +409,10 @@ class SupabaseTaskRepository:
             "text": text,
             "created_at": datetime.now(UTC).isoformat(),
         }
-        resp = await self._client.post(
-            f"{self._rest_url}/workspace_activities",
-            json=entry,
-            headers={"Prefer": "return=representation"},
+        resp = await self._post_with_retry_on_schema_or_pk(
+            "workspace_activities",
+            entry,
+            id_prefix="act",
         )
         resp.raise_for_status()
         rows = resp.json()

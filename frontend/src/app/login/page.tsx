@@ -3,9 +3,10 @@
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { useEffect, useRef, useState } from 'react'
-import { ArrowRight, CheckCircle2, LogOut, ShieldCheck, Sparkles } from 'lucide-react'
+import { ArrowRight, CheckCircle2, Info, LogOut, ShieldCheck, Sparkles } from 'lucide-react'
 import { MokiCompanion } from '@/components/moki-companion'
 import { MokiLogo } from '@/components/moki-logo'
+import { toFriendlyErrorMessage } from '@/lib/friendly-errors'
 import {
   getGoogleClientId,
   initializeAuthSession,
@@ -177,7 +178,8 @@ export default function LoginPage() {
         router.push('/app')
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Authentication failed.')
+      const raw = err instanceof Error ? err.message : 'Authentication failed.'
+      setError(toFriendlyErrorMessage(raw))
     } finally {
       setSubmitting(false)
     }
@@ -476,10 +478,26 @@ export default function LoginPage() {
 
               {error && (
                 <div
-                  role="alert"
-                  className="mt-4 rounded-2xl border border-destructive/30 bg-peach/40 px-3.5 py-2.5 text-xs text-plum"
+                  role="status"
+                  className="mt-4 rounded-2xl border border-[#e7d4a8] bg-butter/40 px-4 py-3 text-xs text-plum"
                 >
-                  {error}
+                  <div className="flex items-start gap-2.5">
+                    <Info className="mt-0.5 size-4 shrink-0 text-[#8a6318]" aria-hidden="true" />
+                    <div className="min-w-0 flex-1 space-y-2">
+                      <p className="leading-relaxed">{error}</p>
+                      {mode === 'forgot' && supabaseReady && (
+                        <button
+                          type="button"
+                          disabled={submitting}
+                          onClick={() => void handleSupabaseGoogle()}
+                          className="inline-flex items-center gap-1.5 rounded-full border border-border bg-white px-3 py-1.5 text-[11px] font-semibold text-plum shadow-soft transition-colors hover:bg-muted disabled:opacity-50"
+                        >
+                          <ShieldCheck className="size-3.5 text-[#5e44c7]" aria-hidden="true" />
+                          Continue with Google instead
+                        </button>
+                      )}
+                    </div>
+                  </div>
                 </div>
               )}
 

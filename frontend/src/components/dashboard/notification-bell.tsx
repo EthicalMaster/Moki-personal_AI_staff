@@ -214,9 +214,9 @@ export function NotificationBell({ align = 'right' }: { align?: 'left' | 'right'
                 Loading notifications…
               </p>
             ) : notificationsError ? (
-              <div className="m-2 rounded-2xl border border-destructive/30 bg-peach/35 p-3 text-xs text-plum">
-                <p className="font-semibold">Unable to load notifications</p>
-                <p className="mt-0.5 text-plum/80">{notificationsError}</p>
+              <div className="m-2 rounded-2xl border border-[#e7d4a8] bg-butter/35 p-3 text-xs text-plum">
+                <p className="font-semibold">Notifications are syncing</p>
+                <p className="mt-0.5 text-plum-soft">{notificationsError}</p>
               </div>
             ) : notifications.length === 0 ? (
               <div className="px-4 py-8 text-center">

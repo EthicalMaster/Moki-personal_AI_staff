@@ -481,7 +481,7 @@ export function ScheduleView() {
       />
 
       {workspaceError && (
-        <div role="alert" className="mb-4 rounded-2xl border border-destructive/30 bg-peach/40 px-4 py-3 text-sm text-plum">
+        <div role="status" className="mb-4 rounded-2xl border border-[#e7d4a8] bg-butter/35 px-4 py-3 text-sm text-plum">
           {workspaceError}
         </div>
       )}
@@ -660,8 +660,8 @@ export function ScheduleView() {
         )}
 
         {(looksPersonalDomain || orgError) && (
-          <p className="mt-2.5 flex items-center gap-1.5 rounded-2xl border border-destructive/30 bg-peach/45 px-3 py-2 text-xs text-plum">
-            <ShieldAlert className="size-4 shrink-0 text-[#c2410c]" aria-hidden="true" />
+          <p className="mt-2.5 flex items-center gap-1.5 rounded-2xl border border-[#e7d4a8] bg-butter/40 px-3 py-2 text-xs text-plum">
+            <ShieldAlert className="size-4 shrink-0 text-[#8a6318]" aria-hidden="true" />
             <span>
               {orgError ||
                 `Personal domain (@${typedDomain}) is blocked by policy. Connect a student (.edu/.ac) or organizational email instead.`}

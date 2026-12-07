@@ -187,21 +187,21 @@ export function ActivityView() {
       />
 
       {progressionError && (
-        <div role="alert" className="rounded-3xl border border-rose-200 bg-rose-50 px-5 py-3 text-xs text-rose-900">
+        <div role="status" className="rounded-3xl border border-[#e7d4a8] bg-butter/35 px-5 py-3 text-xs text-plum">
           {progressionError}
         </div>
       )}
 
       {workspaceError && (
         <div
-          role="alert"
-          className="flex flex-wrap items-center justify-between gap-3 rounded-3xl border border-rose-200 bg-rose-50 px-5 py-3.5 text-sm text-rose-900"
+          role="status"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-3xl border border-[#e7d4a8] bg-butter/35 px-5 py-3.5 text-sm text-plum"
         >
-          <span>Workspace metrics could not load: {workspaceError}</span>
+          <span>Workspace metrics are still syncing: {workspaceError}</span>
           <button
             type="button"
             onClick={() => void refreshWorkspace()}
-            className="rounded-full bg-rose-900 px-3.5 py-1 text-xs font-medium text-white"
+            className="rounded-full bg-plum px-3.5 py-1 text-xs font-medium text-ivory"
           >
             Retry
           </button>

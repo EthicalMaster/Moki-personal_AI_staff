@@ -29,6 +29,7 @@ from app.services.ai_provider import (
     AIProviderNotConfiguredError,
     AIProviderService,
 )
+from app.services.reliability import classify_error
 from app.storage.interfaces import ApprovalConflictError, ProfileStore, RunStore
 
 logger = logging.getLogger(__name__)
@@ -717,7 +718,18 @@ class MokiCoordinator:
                 )
                 return record
             except (ScoutExecutionError, EchoExecutionError, Exception) as exc:
-                err_msg = str(exc) or f"{AGENT_DISPLAY_NAMES[task.assigned_agent]} failed."
+                classified = classify_error(exc)
+                err_msg = classified.user_message
+                should_retry = classified.retryable and attempt < total_attempts
+                logger.warning(
+                    "Specialist %s attempt %s/%s failed (%s, retryable=%s): %s",
+                    task.assigned_agent,
+                    attempt,
+                    total_attempts,
+                    classified.category,
+                    should_retry,
+                    exc,
+                )
                 record.attempt_history.append(
                     SpecialistAttempt(
                         attempt_number=attempt,
@@ -735,11 +747,11 @@ class MokiCoordinator:
                         "attempt_number": attempt,
                         "status": "failed",
                         "reason": err_msg,
-                        "retryable": attempt < total_attempts,
+                        "retryable": should_retry,
                     },
                 )
-                if attempt < total_attempts:
-                    revision_feedback = [f"Previous attempt failed with: {err_msg}. Retry cleanly."]
+                if should_retry:
+                    revision_feedback = [f"Previous attempt hit a temporary issue: {err_msg}. Retry cleanly."]
                     continue
                 record.status = "failed"
                 record.error = err_msg

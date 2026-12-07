@@ -19,6 +19,7 @@ from app.orchestration.contracts import SpecialistResult
 from app.orchestration.coordinator import MokiCoordinator
 from app.orchestration.sunny_runner import SunnyRunner
 from app.services.ai_provider import AIProviderService
+from app.services.reliability import sanitize_user_facing_error
 from app.storage.interfaces import ApprovalConflictError, ProfileStore, RunStore
 from app.storage.tasks import InMemoryTaskRepository
 
@@ -32,6 +33,77 @@ class TaskRequestExtractor(Protocol):
 class TaskRepository(Protocol):
     async def list_for_user(self, user_id: str) -> list[dict[str, Any]]: ...
     async def add_for_user(self, user_id: str, task: dict[str, Any]) -> None: ...
+
+
+_FIXED_TASK_TYPE_SYNONYMS = frozenset({
+    "fixed",
+    "fix",
+    "scheduled",
+    "event",
+    "meeting",
+    "appointment",
+    "calendar",
+    "time_block",
+    "timed",
+    "specific",
+})
+_FLEXIBLE_TASK_TYPE_SYNONYMS = frozenset({
+    "flexible",
+    "flex",
+    "deadline",
+    "todo",
+    "task",
+    "unscheduled",
+    "anytime",
+})
+
+
+def _normalize_task_type(
+    raw_task_type: Any,
+    *,
+    start: Any = None,
+    end: Any = None,
+    duration_minutes: Any = None,
+    deadline: Any = None,
+) -> str:
+    if isinstance(raw_task_type, str):
+        cleaned = raw_task_type.strip().lower().replace("-", "_").replace(" ", "_")
+        if cleaned in _FIXED_TASK_TYPE_SYNONYMS:
+            return "fixed"
+        if cleaned in _FLEXIBLE_TASK_TYPE_SYNONYMS:
+            return "flexible"
+    if start is not None or end is not None:
+        return "fixed"
+    if deadline is not None or (isinstance(duration_minutes, int) and not isinstance(duration_minutes, bool) and duration_minutes > 0):
+        return "flexible"
+    return "fixed"
+
+
+def _coerce_duration_minutes(value: Any) -> int | None:
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        return int(value) if value.is_integer() else None
+    if isinstance(value, str):
+        stripped = value.strip()
+        if stripped.lstrip("+-").isdigit():
+            return int(stripped)
+    return None
+
+
+def _parse_iso_datetime_or_none(value: Any) -> str | None:
+    if value is None or not isinstance(value, str):
+        return None
+    cleaned = value.strip()
+    if not cleaned:
+        return None
+    try:
+        datetime.fromisoformat(cleaned.replace("Z", "+00:00"))
+        return cleaned
+    except ValueError:
+        return None
 
 
 def _extract_json_object(raw: str) -> dict[str, Any]:
@@ -102,10 +174,12 @@ class GeminiTaskRequestExtractor:
             "if target day is clear keep its exact clock time and duration and shift ONLY the date (set target_task_id and target_title); "
             "if no target day is clear set missing_fields=['start'] and ask one concise question. "
             "For 'edit': set target_task_id/target_title and only the changed fields (priority MUST be 'P0', 'P1', or 'P2' — map high/urgent->P0, medium->P1, low->P2), leave missing_fields=[]. "
-            "For 'add': fixed tasks require title, start, end; flexible tasks require title, duration_minutes, deadline. "
+            "For 'add': fixed tasks require title, start, end (or start + duration_minutes); flexible tasks require title, duration_minutes, deadline. "
+            "task_type MUST be strictly 'fixed', 'flexible', or null — NEVER return any other value such as 'meeting', 'event', or 'task'. "
             "For 'complete', 'reopen', 'delete': require target_task_id or target_title with missing_fields=[]. "
             "For 'list': leave missing_fields=[] and question=null. "
-            "Never invent dates, times, or task names that aren't in the prompt, existing_tasks, or recent_conversation. "
+            "NEVER invent or guess dates, times, or task names that aren't explicitly stated in the prompt, existing_tasks, or recent_conversation. "
+            "If the user says something vague like 'schedule a meeting for me' without a date/time, set start=null, end=null, task_type='fixed', missing_fields=['start', 'end'], and ask one concise question for the date, time, and duration. "
             "When all required details are available, missing_fields must be an empty list and question must be null."
         )
 
@@ -127,13 +201,29 @@ class GeminiTaskRequestExtractor:
         )
         data = _extract_json_object(result.text)
 
-        for key in ("start", "end", "deadline"):
-            if data.get(key) is not None:
-                datetime.fromisoformat(str(data[key]).replace("Z", "+00:00"))
+        start_iso = _parse_iso_datetime_or_none(data.get("start"))
+        end_iso = _parse_iso_datetime_or_none(data.get("end"))
+        deadline_iso = _parse_iso_datetime_or_none(data.get("deadline"))
+        duration = _coerce_duration_minutes(data.get("duration_minutes"))
 
         raw_action = str(data.get("action") or "add").strip().lower()
         allowed_actions = ("add", "reschedule", "edit", "complete", "reopen", "delete", "list")
         action = raw_action if raw_action in allowed_actions else "add"
+
+        raw_missing = data.get("missing_fields", [])
+        missing_fields = (
+            [str(item) for item in raw_missing if item is not None]
+            if isinstance(raw_missing, list)
+            else []
+        )
+
+        task_type = _normalize_task_type(
+            data.get("task_type"),
+            start=start_iso,
+            end=end_iso,
+            duration_minutes=duration,
+            deadline=deadline_iso,
+        )
 
         return {
             "action": action,
@@ -142,12 +232,12 @@ class GeminiTaskRequestExtractor:
             "title": data.get("title"),
             "priority": data.get("priority"),
             "note": data.get("note"),
-            "start": data.get("start"),
-            "end": data.get("end"),
-            "duration_minutes": data.get("duration_minutes"),
-            "deadline": data.get("deadline"),
-            "task_type": data.get("task_type"),
-            "missing_fields": data.get("missing_fields", []),
+            "start": start_iso,
+            "end": end_iso,
+            "duration_minutes": duration,
+            "deadline": deadline_iso,
+            "task_type": task_type,
+            "missing_fields": missing_fields,
             "question": data.get("question"),
         }
 
@@ -252,13 +342,51 @@ class MokiRunRunner:
         task.add_done_callback(_cleanup)
 
     def _validate_and_prepare_pip_request(self, request: dict[str, Any]) -> tuple[str, list[str]]:
-        missing_fields = request.get("missing_fields") or []
-        if not isinstance(missing_fields, list):
-            raise ValueError("Extractor returned invalid missing_fields data.")
+        raw_missing = request.get("missing_fields")
+        if raw_missing is None:
+            missing_fields: list[str] = []
+        elif isinstance(raw_missing, list):
+            missing_fields = [str(item) for item in raw_missing if isinstance(item, str) and item.strip()]
+        elif isinstance(raw_missing, str) and raw_missing.strip():
+            missing_fields = [raw_missing.strip()]
+        else:
+            missing_fields = []
 
-        task_type = request.get("task_type") or "fixed"
-        if task_type not in ("fixed", "flexible"):
-            raise ValueError("Task type must be fixed or flexible.")
+        duration_coerced = _coerce_duration_minutes(request.get("duration_minutes"))
+        if duration_coerced is not None:
+            request["duration_minutes"] = duration_coerced
+
+        if request.get("start") is not None:
+            parsed_start = _parse_iso_datetime_or_none(request.get("start"))
+            request["start"] = parsed_start
+        if request.get("end") is not None:
+            parsed_end = _parse_iso_datetime_or_none(request.get("end"))
+            request["end"] = parsed_end
+        if request.get("deadline") is not None:
+            parsed_deadline = _parse_iso_datetime_or_none(request.get("deadline"))
+            request["deadline"] = parsed_deadline
+
+        task_type = _normalize_task_type(
+            request.get("task_type"),
+            start=request.get("start"),
+            end=request.get("end"),
+            duration_minutes=request.get("duration_minutes"),
+            deadline=request.get("deadline"),
+        )
+        request["task_type"] = task_type
+
+        # If fixed task has a valid start and positive duration_minutes but no end, compute end safely.
+        if (
+            task_type == "fixed"
+            and request.get("start")
+            and not request.get("end")
+            and isinstance(request.get("duration_minutes"), int)
+            and not isinstance(request.get("duration_minutes"), bool)
+            and 5 <= request["duration_minutes"] <= 720
+        ):
+            start_dt = datetime.fromisoformat(str(request["start"]).replace("Z", "+00:00"))
+            request["end"] = (start_dt + timedelta(minutes=request["duration_minutes"])).isoformat()
+            missing_fields = [f for f in missing_fields if f != "end"]
 
         required_fields = (
             ("title", "duration_minutes", "deadline")
@@ -884,6 +1012,26 @@ class MokiRunRunner:
                 request["end"],
                 request.get("deadline"),
             )
+            if result["status"] == "added":
+                now_iso = datetime.now(UTC).isoformat()
+                duration_mins = max(5, int((e_add - s_add).total_seconds() // 60))
+                result["task"] = {
+                    **result["task"],
+                    "id": f"task-{uuid4().hex[:12]}",
+                    "duration_minutes": duration_mins,
+                    "task_type": "fixed",
+                    "agent": "task",
+                    "created_at": now_iso,
+                    "updated_at": now_iso,
+                    "change_history": [
+                        {
+                            "timestamp": now_iso,
+                            "action": "created",
+                            "source": "pip",
+                            "summary": f"Scheduled '{request['title']}'",
+                        }
+                    ],
+                }
 
         if result["status"] == "clash":
             analysis = await asyncio.wait_for(
@@ -1009,6 +1157,12 @@ class MokiRunRunner:
                 request["end"],
                 request.get("deadline"),
             )
+            if result["status"] == "added":
+                s_dt = datetime.fromisoformat(str(request["start"]).replace("Z", "+00:00"))
+                e_dt = datetime.fromisoformat(str(request["end"]).replace("Z", "+00:00"))
+                result["task"]["id"] = f"task-{uuid4().hex[:12]}"
+                result["task"]["task_type"] = "fixed"
+                result["task"]["duration_minutes"] = max(5, int((e_dt - s_dt).total_seconds() // 60))
 
         await self._store.append_event(
             run_id,
@@ -1109,11 +1263,7 @@ class MokiRunRunner:
         except Exception as exc:
             logger.exception("MOKI workflow failed for run_id=%s", run_id)
 
-            safe_message = (
-                str(exc)
-                if isinstance(exc, (ValueError, RuntimeError, TimeoutError))
-                else "The workflow execution failed."
-            )
+            safe_message = sanitize_user_facing_error(exc)
 
             try:
                 await self._store.append_event(
@@ -1134,7 +1284,10 @@ class MokiRunRunner:
     async def handle_reply(self, run_id: str, message: str) -> None:
         async with self._conversation_lock:
             if run_id not in self._conversations:
-                raise ValueError("No pending clarification conversation found.")
+                record = await self._store.get_run(run_id)
+                if record is None or record.status in ("completed", "failed", "cancelled"):
+                    raise ValueError("No pending clarification conversation found.")
+                self._conversations[run_id] = [record.message]
 
             self._conversations[run_id].append(message)
             conversation = "\n".join(self._conversations[run_id])
@@ -1274,7 +1427,11 @@ class MokiRunRunner:
                     action_verb = "Approved reschedule for"
                     saved_msg = "The task reschedule was applied after your approval."
                 else:
-                    saved_task = result["task"]
+                    saved_task = {
+                        **result["task"],
+                        "id": f"task-{uuid4().hex[:12]}",
+                        "task_type": "fixed",
+                    }
                     await self._tasks.add_for_user(owner_id, saved_task)
                     action_verb = "Approved and scheduled"
                     saved_msg = "The proposed task was added after your approval."

@@ -53,24 +53,30 @@ def classify_error(exc: BaseException) -> ClassifiedError:
             return ClassifiedError(
                 category="rate_limit",
                 retryable=True,
-                user_message="External rate limit hit; backing off briefly before trying fallback.",
+                user_message="The AI crew is temporarily busy. Please try again in a few moments.",
             )
         if status_code >= 500:
             return ClassifiedError(
                 category="provider_unavailable",
                 retryable=True,
-                user_message="External service is temporarily unavailable.",
+                user_message="A connected service is temporarily unavailable. Please try again shortly.",
             )
         if status_code in (401, 403):
             return ClassifiedError(
                 category="auth_error",
                 retryable=False,
-                user_message="Authorization with external service was rejected or expired.",
+                user_message="Your session or service authorization needs a quick refresh. Please sign in again.",
+            )
+        if status_code == 409:
+            return ClassifiedError(
+                category="database_error",
+                retryable=False,
+                user_message="A conflict occurred while saving that item. Please try again or adjust the details.",
             )
         return ClassifiedError(
             category="validation_error",
             retryable=False,
-            user_message="Request rejected due to invalid input parameters.",
+            user_message="Some details couldn't be saved as entered. Please check the fields and try again.",
         )
 
     if isinstance(exc, httpx.HTTPError):
@@ -101,25 +107,31 @@ def classify_error(exc: BaseException) -> ClassifiedError:
             user_message=msg if len(msg) <= 220 else "Required service credentials are not configured.",
         )
 
-    if any(tok in lower for tok in ("supabase", "postgrest", "database", "pgrst")):
+    if any(tok in lower for tok in ("supabase", "postgrest", "database", "pgrst", "http://", "https://")):
         return ClassifiedError(
             category="database_error",
             retryable=False,
-            user_message="Database persistence could not complete; no unverified changes were claimed.",
+            user_message="We couldn't save that change to your workspace just now. Please try again in a moment.",
         )
 
     if isinstance(exc, (ValueError, KeyError, TypeError)) or "validation" in exc_name:
+        safe_msg = msg if len(msg) <= 220 and "http://" not in lower and "https://" not in lower else "Some details could not be validated. Please try phrasing that differently."
         return ClassifiedError(
             category="validation_error",
             retryable=False,
-            user_message=msg if len(msg) <= 220 else "Input could not be validated.",
+            user_message=safe_msg,
         )
 
     return ClassifiedError(
         category="unknown",
         retryable=False,
-        user_message="Unexpected execution error occurred.",
+        user_message="Moki hit a temporary hiccup completing that step. Please try again.",
     )
+
+
+def sanitize_user_facing_error(exc: BaseException) -> str:
+    """Return a clean, user-friendly message without leaking URLs, tokens, or stack details."""
+    return classify_error(exc).user_message
 
 
 async def run_with_bounded_retry(

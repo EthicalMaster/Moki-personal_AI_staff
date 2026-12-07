@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from typing import Any
+from uuid import uuid4
 
 
 class TaskScheduler:
@@ -12,7 +13,6 @@ class TaskScheduler:
 
     def __init__(self, initial_tasks: list[dict[str, Any]] | None = None) -> None:
         self.tasks: list[dict[str, Any]] = []
-        self._counter = 1
         for raw in initial_tasks or []:
             task = dict(raw)
             if not task.get("id"):
@@ -24,8 +24,7 @@ class TaskScheduler:
 
     def _next_id(self) -> str:
         while True:
-            candidate = f"T{self._counter:03d}"
-            self._counter += 1
+            candidate = f"task-{uuid4().hex[:12]}"
             if all(task.get("id") != candidate for task in self.tasks):
                 return candidate
 
@@ -41,6 +40,14 @@ class TaskScheduler:
             raise ValueError(f"Invalid ISO-8601 datetime: {value!r}.") from exc
 
     @staticmethod
+    def _align_timezones(left: datetime, right: datetime) -> tuple[datetime, datetime]:
+        if (left.utcoffset() is None) == (right.utcoffset() is None):
+            return left, right
+        if left.utcoffset() is None:
+            return left.replace(tzinfo=right.tzinfo), right
+        return left, right.replace(tzinfo=left.tzinfo)
+
+    @staticmethod
     def _ensure_compatible_timezones(left: datetime, right: datetime) -> None:
         if (left.utcoffset() is None) != (right.utcoffset() is None):
             raise ValueError("All compared datetimes must either include timezone offsets or omit them.")
@@ -50,7 +57,7 @@ class TaskScheduler:
         if deadline is None:
             return "P2"
         reference = now or datetime.now(deadline.tzinfo)
-        self._ensure_compatible_timezones(deadline, reference)
+        deadline, reference = self._align_timezones(deadline, reference)
         hours_left = (deadline - reference).total_seconds() / 3600
         if hours_left <= 24:
             return "P0"
@@ -66,12 +73,15 @@ class TaskScheduler:
         for task in self.tasks:
             if task.get("id") == ignore_task_id or task.get("status") == "completed":
                 continue
-            task_start, task_end = self._parse_dt(task.get("start")), self._parse_dt(task.get("end"))
+            try:
+                task_start, task_end = self._parse_dt(task.get("start")), self._parse_dt(task.get("end"))
+            except ValueError:
+                continue
             if task_start is None or task_end is None:
                 continue
-            self._ensure_compatible_timezones(start, task_start)
-            self._ensure_compatible_timezones(end, task_end)
-            if start < task_end and end > task_start:
+            cmp_start, cmp_task_start = self._align_timezones(start, task_start)
+            cmp_end, cmp_task_end = self._align_timezones(end, task_end)
+            if cmp_start < cmp_task_end and cmp_end > cmp_task_start:
                 clashes.append({
                     "task_id": task.get("id"), "title": task.get("title", "Untitled task"),
                     "start": task.get("start"), "end": task.get("end"),

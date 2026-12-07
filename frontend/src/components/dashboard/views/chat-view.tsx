@@ -2,7 +2,6 @@
 
 import { useEffect, useRef } from 'react'
 import {
-  AlertCircle,
   AlertTriangle,
   CheckCircle2,
   ExternalLink,
@@ -12,6 +11,7 @@ import {
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { agentById } from '@/lib/moki-data'
+import { toFriendlyErrorMessage } from '@/lib/friendly-errors'
 import { MokiCompanion } from '@/components/moki-companion'
 import { MokiMark } from '@/components/moki-logo'
 import { safeExternalHref } from '@/workflow/markdown'
@@ -27,7 +27,7 @@ const STATUS_LABELS: Record<RunStatus, { label: string; className: string }> = {
   running: { label: 'Running', className: 'bg-lavender/60 text-plum' },
   awaiting_approval: { label: 'Awaiting approval', className: 'bg-butter text-plum' },
   completed: { label: 'Completed', className: 'bg-mint text-plum' },
-  failed: { label: 'Failed', className: 'bg-peach text-plum' },
+  failed: { label: 'Needs attention', className: 'bg-butter/75 text-plum' },
   cancelled: { label: 'Cancelled', className: 'bg-muted text-plum-soft' },
 }
 
@@ -78,7 +78,7 @@ export function ChatView() {
           </div>
         ) : (
           <ol className="flex flex-col gap-5">
-            {messages.map((m) => {
+            {messages.map((m, idx) => {
               if (m.role === 'user') {
                 return (
                   <li key={m.id} className="flex animate-pop-in justify-end">
@@ -89,6 +89,8 @@ export function ChatView() {
                 )
               }
 
+              const prevUserPrompt =
+                idx > 0 && messages[idx - 1]?.role === 'user' ? messages[idx - 1].text : null
               const orderedEvents = [...(m.events ?? [])].sort((a, b) => a.seq - b.seq)
               const statusBadge = m.runStatus ? STATUS_LABELS[m.runStatus] : null
               const isRunActive = m.runStatus === 'queued' || m.runStatus === 'running'
@@ -240,15 +242,27 @@ export function ChatView() {
 
                     {(showTopLevelError || (hasRunFailedEvent && m.runStatus === 'failed')) && (
                       <div
-                        role="alert"
-                        className="mt-3 flex items-start gap-2.5 rounded-xl border border-destructive/30 bg-peach/35 px-3.5 py-2.5 text-sm text-plum"
+                        role="status"
+                        className="mt-3 flex items-start gap-2.5 rounded-2xl border border-[#e7d4a8] bg-butter/35 px-4 py-3 text-sm text-plum"
                       >
-                        <AlertCircle className="mt-0.5 size-4 shrink-0 text-destructive" aria-hidden="true" />
-                        <div className="min-w-0">
-                          <p className="font-medium text-plum">Request failed</p>
-                          <p className="mt-0.5 break-words text-plum/90">
-                            {m.error || 'The workflow run failed.'}
+                        <Info className="mt-0.5 size-4 shrink-0 text-[#8a6318]" aria-hidden="true" />
+                        <div className="min-w-0 flex-1">
+                          <p className="font-medium text-plum">Moki couldn&apos;t finish this step</p>
+                          <p className="mt-0.5 break-words text-xs leading-relaxed text-plum-soft">
+                            {toFriendlyErrorMessage(
+                              m.error,
+                              'Something interrupted that request. Try rephrasing or give it another try.',
+                            )}
                           </p>
+                          {prevUserPrompt && !isBusy && (
+                            <button
+                              type="button"
+                              onClick={() => sendMessage(prevUserPrompt)}
+                              className="mt-2.5 inline-flex items-center gap-1.5 rounded-full border border-border bg-white px-3 py-1 text-xs font-semibold text-plum shadow-soft transition-colors hover:bg-muted"
+                            >
+                              <RotateCcw className="size-3" aria-hidden="true" /> Try again
+                            </button>
+                          )}
                         </div>
                       </div>
                     )}

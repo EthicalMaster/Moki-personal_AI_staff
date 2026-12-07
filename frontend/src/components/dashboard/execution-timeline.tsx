@@ -2,10 +2,10 @@
 
 import { useState } from 'react'
 import {
-  AlertCircle,
   CheckCircle2,
   ChevronDown,
   Clock,
+  Info,
   RefreshCw,
   ShieldCheck,
   Sparkles,
@@ -13,6 +13,7 @@ import {
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { agentById } from '@/lib/moki-data'
+import { toFriendlyErrorMessage } from '@/lib/friendly-errors'
 import { deriveExecutionTimeline, type SpecialistStepStatus } from '@/workflow/timeline'
 import type { RunEvent, RunStatus } from '@/workflow/types'
 import { AgentAvatar, AgentPill } from './shared'
@@ -24,7 +25,7 @@ const STEP_BADGE: Record<SpecialistStepStatus, { label: string; className: strin
   revision_requested: { label: 'Revising', className: 'bg-peach text-plum' },
   accepted: { label: 'Approved by Moki', className: 'bg-mint text-plum' },
   completed: { label: 'Completed (with notes)', className: 'bg-butter/80 text-plum' },
-  failed: { label: 'Failed', className: 'bg-peach/80 text-[#991b1b]' },
+  failed: { label: 'Needs attention', className: 'bg-butter/75 text-plum' },
   cancelled: { label: 'Cancelled', className: 'bg-muted text-plum-soft' },
 }
 
@@ -179,7 +180,7 @@ export function ExecutionTimeline({
                             <RefreshCw className="size-3" aria-hidden="true" />
                           )}
                           {step.status === 'failed' && (
-                            <AlertCircle className="size-3 text-[#991b1b]" aria-hidden="true" />
+                            <Info className="size-3 text-[#8a6318]" aria-hidden="true" />
                           )}
                           {step.status === 'cancelled' && (
                             <XCircle className="size-3" aria-hidden="true" />
@@ -210,7 +211,9 @@ export function ExecutionTimeline({
                       )}
 
                       {step.error && (
-                        <p className="mt-1 text-[11px] text-[#991b1b]">{step.error}</p>
+                        <p className="mt-1 text-[11px] text-plum-soft">
+                          {toFriendlyErrorMessage(step.error)}
+                        </p>
                       )}
                     </div>
                   </li>

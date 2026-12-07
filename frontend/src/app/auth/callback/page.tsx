@@ -146,7 +146,7 @@ export default function AuthCallbackPage() {
         {errorMessage ? (
           <>
             <h1 className="mt-4 font-serif text-2xl text-plum">Couldn&apos;t finish sign-in</h1>
-            <p className="mt-2 rounded-2xl border border-destructive/30 bg-peach/40 px-4 py-2.5 text-xs text-plum">
+            <p className="mt-2 rounded-2xl border border-[#e7d4a8] bg-butter/40 px-4 py-2.5 text-xs text-plum">
               {errorMessage}
             </p>
             <div className="mt-5 flex flex-wrap justify-center gap-2.5">

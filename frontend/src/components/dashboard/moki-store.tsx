@@ -1,13 +1,8 @@
 'use client'
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
-import {
-  initializeAuthSession,
-  isLocalDevAuthEnabled,
-  signOutAuth,
-  subscribeAuth,
-  type AuthUser,
-} from '@/lib/auth'
+import { initializeAuthSession, isLocalDevAuthEnabled, signOutAuth, subscribeAuth, type AuthUser } from '@/lib/auth'
+import { toFriendlyErrorMessage } from '@/lib/friendly-errors'
 import { buildMokiCosmetics } from '@/components/moki-cosmetics'
 import type { MokiCustomisationSlots } from '@/components/moki-companion'
 import type { ActivityItem, AgentId, Memory, Priority, Routine, Task } from '@/lib/moki-data'
@@ -268,18 +263,18 @@ export function getProposalIdFromEvents(events?: RunEvent[]): string | null {
 
 function formatWorkflowError(err: unknown): string {
   if (err instanceof WorkflowConfigError) {
-    return err.message
+    return toFriendlyErrorMessage(err.message)
   }
   if (err instanceof WorkflowApiError) {
-    return err.code && err.code !== 'http_error' ? `${err.message} (${err.code})` : err.message
+    return toFriendlyErrorMessage(err.message)
   }
   if (err instanceof TypeError && /fetch/i.test(err.message)) {
-    return 'Backend server is waking up or unreachable (Render free tier can take ~30–50s after inactivity). Wait a moment and retry sync.'
+    return 'Still connecting to the Moki server — it may be waking up (~30–50s after inactivity). Wait a moment and try again.'
   }
   if (err instanceof Error && err.message) {
-    return err.message
+    return toFriendlyErrorMessage(err.message)
   }
-  return 'Something went wrong while communicating with the MOKI workflow API.'
+  return 'Something didn’t go as planned while talking to Moki. Please try again.'
 }
 
 function isAbortError(err: unknown): boolean {
@@ -584,10 +579,12 @@ export function applyEventToMessage(message: ChatMessage, event: RunEvent): Chat
     }
     case 'run_failed': {
       nextStatus = 'failed'
-      nextError =
+      nextError = toFriendlyErrorMessage(
         typeof event.data.reason === 'string' && event.data.reason.trim()
           ? event.data.reason.trim()
-          : 'The workflow run failed.'
+          : null,
+        'Moki couldn’t finish this step. Please try phrasing it again.',
+      )
       break
     }
   }

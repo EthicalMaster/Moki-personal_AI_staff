@@ -142,7 +142,7 @@ export function AddTaskForm({ onDone }: { onDone?: () => void }) {
       </div>
 
       {error && (
-        <p role="alert" className="mt-3 text-sm text-destructive">
+        <p role="status" className="mt-3 rounded-xl border border-[#e7d4a8] bg-butter/35 px-3 py-2 text-xs text-plum">
           {error}
         </p>
       )}

@@ -2,6 +2,7 @@
 
 import { createBrowserClient } from '@supabase/ssr'
 import type { SupabaseClient } from '@supabase/supabase-js'
+import { toFriendlyErrorMessage } from '@/lib/friendly-errors'
 
 export type AuthUser = {
   id: string
@@ -191,6 +192,17 @@ export function getActiveAuthHeaders(): Record<string, string> {
   return {}
 }
 
+function formatAuthError(
+  error: { message: string; status?: number },
+  fallback: string,
+): string {
+  const lower = (error.message || '').toLowerCase()
+  if (lower.includes('rate limit') || lower.includes('too many') || error.status === 429) {
+    return 'Email rate limit reached on our auth mail provider. Wait a few minutes before requesting another link, or use "Continue with Google" for instant access.'
+  }
+  return toFriendlyErrorMessage(error.message, fallback)
+}
+
 export async function signInWithEmail(email: string, password: string): Promise<AuthUser> {
   const cleanEmail = email.trim().toLowerCase()
   if (!cleanEmail || !password) {
@@ -203,7 +215,7 @@ export async function signInWithEmail(email: string, password: string): Promise<
       email: cleanEmail,
       password,
     })
-    if (error) throw new Error(error.message)
+    if (error) throw new Error(formatAuthError(error, 'Could not sign in with that email and password.'))
     if (!data.session?.user) throw new Error('Sign in succeeded without an active session.')
     const meta = (data.session.user.user_metadata ?? {}) as Record<string, unknown>
     const user: AuthUser = {
@@ -257,14 +269,17 @@ export async function signUpWithEmail(
 
   const supabase = getSupabaseBrowserClient()
   if (supabase) {
+    const emailRedirectTo =
+      typeof window !== 'undefined' ? `${window.location.origin}/auth/callback` : undefined
     const { data, error } = await supabase.auth.signUp({
       email: cleanEmail,
       password,
       options: {
         data: { full_name: cleanName },
+        emailRedirectTo,
       },
     })
-    if (error) throw new Error(error.message)
+    if (error) throw new Error(formatAuthError(error, 'Could not create your account right now.'))
     if (!data.session?.user) {
       return { user: null, needsEmailConfirmation: true }
     }
@@ -319,7 +334,7 @@ export async function signInWithGoogle(): Promise<void> {
     provider: 'google',
     options: { redirectTo },
   })
-  if (error) throw new Error(error.message)
+  if (error) throw new Error(formatAuthError(error, 'Google sign-in could not start.'))
   if (data?.url && typeof window !== 'undefined') {
     window.location.assign(data.url)
   }
@@ -332,7 +347,7 @@ export async function signInWithGoogleCredential(credential: string): Promise<Au
       provider: 'google',
       token: credential,
     })
-    if (error) throw new Error(error.message)
+    if (error) throw new Error(formatAuthError(error, 'Google sign-in could not be completed.'))
     if (!data.session?.user) throw new Error('Google sign-in did not return a session.')
     const meta = (data.session.user.user_metadata ?? {}) as Record<string, unknown>
     const user: AuthUser = {
@@ -427,13 +442,12 @@ export async function requestPasswordReset(email: string): Promise<void> {
     redirectTo,
   })
   if (error) {
-    const lower = error.message.toLowerCase()
-    if (lower.includes('rate limit') || lower.includes('too many') || error.status === 429) {
-      throw new Error(
-        'Email rate limit reached on Supabase Auth (built-in SMTP allows only a few emails per hour). Wait a bit before requesting another link, configure Custom SMTP in Supabase for production, or sign in with Google if your account uses Google Sign-In.',
-      )
-    }
-    throw new Error(error.message)
+    throw new Error(
+      formatAuthError(
+        error,
+        'Password reset emails are temporarily unavailable. Try "Continue with Google" or try again in a few minutes.',
+      ),
+    )
   }
 }
 
@@ -456,7 +470,7 @@ export async function updateAccountPassword(newPassword: string): Promise<void> 
 
   const { error } = await supabase.auth.updateUser({ password: newPassword })
   if (error) {
-    throw new Error(error.message)
+    throw new Error(formatAuthError(error, 'Unable to update your password right now.'))
   }
   await initializeAuthSession()
 }

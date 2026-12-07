@@ -139,7 +139,7 @@ export function TaskCard({ task, compact = false }: { task: Task; compact?: bool
         {!compact && (
           <div className="flex shrink-0 items-center gap-1">
             {confirmingDelete ? (
-              <div className="flex items-center gap-1.5 rounded-full border border-destructive/30 bg-peach/40 px-2.5 py-1">
+              <div className="flex items-center gap-1.5 rounded-full border border-[#e7d4a8] bg-butter/40 px-2.5 py-1">
                 <span className="font-rounded text-[11px] font-medium text-plum">Delete?</span>
                 <button
                   type="button"
@@ -251,7 +251,7 @@ export function TaskCard({ task, compact = false }: { task: Task; compact?: bool
             />
           </div>
           {editError && (
-            <p className="rounded-xl border border-destructive/30 bg-peach/40 px-3 py-2 text-xs text-plum">
+            <p className="rounded-xl border border-[#e7d4a8] bg-butter/35 px-3 py-2 text-xs text-plum">
               {editError}
             </p>
           )}

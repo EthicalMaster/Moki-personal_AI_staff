@@ -201,8 +201,8 @@ export default function ResetPasswordPage() {
 
               {error && (
                 <div
-                  role="alert"
-                  className="mt-4 rounded-2xl border border-destructive/30 bg-peach/40 px-3.5 py-2.5 text-xs text-plum"
+                  role="status"
+                  className="mt-4 rounded-2xl border border-[#e7d4a8] bg-butter/40 px-3.5 py-2.5 text-xs text-plum"
                 >
                   {error}
                 </div>

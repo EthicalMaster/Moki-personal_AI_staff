@@ -81,8 +81,8 @@ export function OverviewView() {
   return (
     <div className="flex flex-col gap-6">
       {workspaceError && (
-        <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-destructive/30 bg-peach/40 px-4 py-3 text-sm text-plum">
-          <span>Unable to sync workspace with backend: {workspaceError}</span>
+        <div role="status" className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#e7d4a8] bg-butter/35 px-4 py-3 text-sm text-plum">
+          <span>Workspace is still syncing: {workspaceError}</span>
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
