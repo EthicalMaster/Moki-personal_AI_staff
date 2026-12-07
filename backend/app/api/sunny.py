@@ -3,11 +3,14 @@
 
 from datetime import UTC, date, datetime
 from typing import Any, Literal
+from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.api.deps import get_current_principal
+from app.api.deps import get_current_principal, get_settings
+from app.config import Settings
 from app.orchestration.sunny_runner import SunnyRunner
 from app.security import Principal
 from app.services.gmail_service import (
@@ -215,6 +218,7 @@ async def get_gmail_oauth_status(
     return {
         "oauth_configured": oauth_configured,
         "missing_config": missing_env,
+        "redirect_uri": gmail.redirect_uri if gmail else None,
         "scope_required": "https://www.googleapis.com/auth/gmail.readonly",
         "work_email": perms.work_email,
         "work_email_kind": perms.work_email_kind,
@@ -228,7 +232,9 @@ async def get_gmail_oauth_status(
 
 @router.get("/gmail/oauth/start")
 async def start_gmail_oauth(
+    request: Request,
     principal: Principal = Depends(get_current_principal),
+    settings: Settings = Depends(get_settings),
     profile_store: ProfileStore = Depends(get_profile_store),
     gmail: GmailNoticeService | None = Depends(get_gmail_service),
 ) -> dict[str, Any]:
@@ -245,10 +251,14 @@ async def start_gmail_oauth(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Connect your student (.edu/.ac) or organizational email first before authorizing Gmail read-only access.",
         )
+    req_origin = (request.headers.get("origin") or "").strip().rstrip("/")
+    allowed = [o.strip().rstrip("/") for o in settings.cors_origins if o.strip()]
+    frontend_origin = req_origin if req_origin in allowed else (allowed[0] if allowed else None)
     try:
         auth_url, state = await gmail.create_authorization_url(
             user_id=principal.user_id,
             work_email=work_email,
+            frontend_origin=frontend_origin,
         )
     except GmailNotConfiguredError as exc:
         raise HTTPException(
@@ -264,40 +274,61 @@ async def start_gmail_oauth(
     return {
         "authorization_url": auth_url,
         "state": state,
+        "redirect_uri": gmail.redirect_uri,
         "scope": "https://www.googleapis.com/auth/gmail.readonly",
     }
 
 
 @router.get("/gmail/oauth/callback")
 async def complete_gmail_oauth(
-    code: str,
-    state: str,
+    request: Request,
+    code: str | None = None,
+    state: str | None = None,
+    error: str | None = None,
+    settings: Settings = Depends(get_settings),
     profile_store: ProfileStore = Depends(get_profile_store),
     gmail: GmailNoticeService | None = Depends(get_gmail_service),
-) -> dict[str, Any]:
-    """Handle Google OAuth callback and persist scoped read-only connection metadata."""
+) -> Any:
+    """Handle Google OAuth callback and redirect browser sessions back to My Schedule."""
     if gmail is None:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Gmail OAuth service is unavailable.",
         )
+
+    accept = (request.headers.get("accept") or "").lower()
+    wants_html = "text/html" in accept
+    default_origin = (settings.cors_origins[0] if settings.cors_origins else "").strip().rstrip("/")
+    state_origin = await gmail.peek_state_origin(state)
+    frontend_origin = (state_origin or default_origin).rstrip("/")
+
+    def _error_or_redirect(status_code: int, message: str) -> Any:
+        if wants_html and frontend_origin:
+            return RedirectResponse(
+                url=f"{frontend_origin}/app?view=schedule&gmail_error={quote(message)}",
+                status_code=status.HTTP_302_FOUND,
+            )
+        raise HTTPException(status_code=status_code, detail=message)
+
+    if error:
+        return _error_or_redirect(
+            status.HTTP_400_BAD_REQUEST,
+            f"Google authorization was cancelled or denied ({error}).",
+        )
+    if not code or not state:
+        return _error_or_redirect(
+            status.HTTP_400_BAD_REQUEST,
+            "Missing authorization code or OAuth state.",
+        )
+
     try:
         user_id, bundle = await gmail.complete_oauth_callback(code=code, state=state)
     except GmailNotConfiguredError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=str(exc),
-        ) from exc
+        return _error_or_redirect(status.HTTP_503_SERVICE_UNAVAILABLE, str(exc))
     except (GmailAuthorizationError, ValueError) as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=str(exc),
-        ) from exc
+        return _error_or_redirect(status.HTTP_400_BAD_REQUEST, str(exc))
     except GmailSyncError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail=str(exc),
-        ) from exc
+        return _error_or_redirect(status.HTTP_502_BAD_GATEWAY, str(exc))
 
     profile = await profile_store.get_or_create_profile(user_id)
     perms = profile.integration_permissions.model_copy(
@@ -308,6 +339,13 @@ async def complete_gmail_oauth(
         }
     )
     await profile_store.save_profile(profile.model_copy(update={"integration_permissions": perms}))
+
+    if wants_html and (bundle.frontend_origin or frontend_origin):
+        target = (bundle.frontend_origin or frontend_origin).rstrip("/")
+        return RedirectResponse(
+            url=f"{target}/app?view=schedule&gmail=connected",
+            status_code=status.HTTP_302_FOUND,
+        )
     return {
         "connected": True,
         "email": bundle.email,

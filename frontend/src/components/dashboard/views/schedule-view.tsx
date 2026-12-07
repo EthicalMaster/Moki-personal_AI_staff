@@ -174,6 +174,22 @@ export function ScheduleView() {
 
   useEffect(() => {
     let active = true
+    if (typeof window !== 'undefined') {
+      const params = new URLSearchParams(window.location.search)
+      const gmailState = params.get('gmail')
+      const gmailErr = params.get('gmail_error')
+      if (gmailState === 'connected') {
+        setScanBanner('Gmail read-only OAuth connected! Click "Sync Gmail" to check institutional notices.')
+      } else if (gmailErr) {
+        setOrgError(gmailErr)
+      }
+      if (gmailState || gmailErr) {
+        params.delete('gmail')
+        params.delete('gmail_error')
+        const qs = params.toString()
+        window.history.replaceState({}, '', `${window.location.pathname}${qs ? `?${qs}` : ''}`)
+      }
+    }
     void fetchGmailOAuthStatus()
       .then((res) => {
         if (active) setGmailStatus(res)

@@ -656,7 +656,22 @@ export function hydrateRunsToMessages(runs: RunSummaryRecord[]): {
 }
 
 export function MokiProvider({ children }: { children: React.ReactNode }) {
-  const [view, setViewState] = useState<View>('overview')
+  const [view, setViewState] = useState<View>(() => {
+    if (typeof window === 'undefined') return 'overview'
+    const raw = new URLSearchParams(window.location.search).get('view')
+    if (
+      raw === 'overview' ||
+      raw === 'chat' ||
+      raw === 'tasks' ||
+      raw === 'schedule' ||
+      raw === 'agents' ||
+      raw === 'memory' ||
+      raw === 'activity'
+    ) {
+      return raw
+    }
+    return 'overview'
+  })
   const [authUser, setAuthUser] = useState<AuthUser | null>(null)
   const [authLoading, setAuthLoading] = useState<boolean>(true)
   const [workspaceUser, setWorkspaceUser] = useState<string>('Workspace')

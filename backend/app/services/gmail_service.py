@@ -51,6 +51,7 @@ class GmailTokenBundle:
     scope: str
     expires_at: datetime
     email: str
+    frontend_origin: str | None = None
 
 
 def _decode_base64url(data: str) -> str:
@@ -109,9 +110,13 @@ class GmailNoticeService:
         cleaned_scope = (scope or "").strip()
         self._scope = GMAIL_READONLY_SCOPE if "readonly" in cleaned_scope or not cleaned_scope else GMAIL_READONLY_SCOPE
         self._transport = transport
-        self._pending_states: dict[str, tuple[str, str, datetime]] = {}
+        self._pending_states: dict[str, tuple[str, str, datetime, str | None]] = {}
         self._tokens: dict[str, GmailTokenBundle] = {}
         self._lock = asyncio.Lock()
+
+    @property
+    def redirect_uri(self) -> str | None:
+        return self._redirect_uri
 
     def is_configured(self) -> bool:
         return bool(self._client_id and self._client_secret and self._redirect_uri)
@@ -137,6 +142,7 @@ class GmailNoticeService:
         *,
         user_id: str,
         work_email: str,
+        frontend_origin: str | None = None,
     ) -> tuple[str, str]:
         if not self.is_configured():
             missing = ", ".join(self.missing_config_details())
@@ -152,7 +158,7 @@ class GmailNoticeService:
             self._pending_states = {
                 k: v for k, v in self._pending_states.items() if v[2] > now
             }
-            self._pending_states[state] = (user_id, verified_email, expires_at)
+            self._pending_states[state] = (user_id, verified_email, expires_at, frontend_origin)
 
         params = {
             "client_id": self._client_id,
@@ -167,6 +173,13 @@ class GmailNoticeService:
         }
         return f"{GOOGLE_OAUTH_AUTHORIZE_URL}?{urlencode(params)}", state
 
+    async def peek_state_origin(self, state: str | None) -> str | None:
+        if not state:
+            return None
+        async with self._lock:
+            entry = self._pending_states.get(state)
+            return entry[3] if entry is not None else None
+
     async def complete_oauth_callback(
         self,
         *,
@@ -180,7 +193,7 @@ class GmailNoticeService:
             entry = self._pending_states.pop(state, None)
         if entry is None:
             raise GmailAuthorizationError("Invalid or expired Gmail OAuth state token.")
-        user_id, expected_email, expires_at = entry
+        user_id, expected_email, expires_at, frontend_origin = entry
         if datetime.now(UTC) > expires_at:
             raise GmailAuthorizationError("Gmail OAuth state expired. Please restart authorization.")
 
@@ -220,6 +233,7 @@ class GmailNoticeService:
             scope=granted_scope,
             expires_at=datetime.now(UTC) + timedelta(seconds=max(60, expires_in - 30)),
             email=verified_email,
+            frontend_origin=frontend_origin,
         )
         async with self._lock:
             self._tokens[user_id] = bundle
