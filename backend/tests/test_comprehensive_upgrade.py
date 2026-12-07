@@ -18,7 +18,12 @@ from app.main import create_app
 from app.orchestration.context_engine import MokiContextEngine, resolve_task_references
 from app.orchestration.moki_runner import MokiRunRunner
 from app.services.ai_provider import AIProviderService
-from app.services.gmail_service import GMAIL_READONLY_SCOPE, GmailNoticeService
+from app.services.gmail_service import (
+    GMAIL_READONLY_SCOPE,
+    GmailNoticeService,
+    _extract_body_from_payload,
+)
+from app.services.org_mail import extract_schedule_items_from_org_sources
 from app.services.progression import ProgressionService
 from app.services.reliability import classify_error, run_with_bounded_retry
 from app.storage.memory import InMemoryRunStore
@@ -547,5 +552,104 @@ def test_focus_arena_concurrency_lock_weekly_challenge_and_ledger() -> None:
         assert full["weekly_challenge"]["claimed_this_week"] is True
         assert len(full["milestones"]) == 5
         assert len(full["reward_history"]) >= 5
+
+    asyncio.run(_run())
+
+
+def test_gmail_html_only_body_extraction_strips_markup() -> None:
+    payload = {
+        "mimeType": "multipart/alternative",
+        "parts": [
+            {
+                "mimeType": "text/html",
+                "body": {
+                    "data": _b64url(
+                        "<html><head><style>.hide{display:none}</style></head>"
+                        "<body><p>Dear Student,</p>"
+                        "<p>ML Foundations Assignment 4 is due on <strong>12 Dec 2026</strong> &amp; Quiz 2 starts at 2:00 PM.</p>"
+                        "<script>console.log('ignored')</script></body></html>"
+                    )
+                },
+            }
+        ],
+    }
+    text = _extract_body_from_payload(payload)
+    assert "ML Foundations Assignment 4" in text
+    assert "12 Dec 2026 & Quiz 2" in text
+    assert "display:none" not in text
+    assert "ignored" not in text
+
+
+def test_org_mail_batches_messages_to_prevent_payload_overflow() -> None:
+    calls: list[dict[str, Any]] = []
+
+    class BatchRecordingAI:
+        def is_configured(self) -> bool:
+            return True
+
+        async def generate_text(
+            self,
+            *,
+            system_prompt: str,
+            user_prompt: str,
+            temperature: float = 0.1,
+        ) -> Any:
+            payload = json.loads(user_prompt)
+            calls.append(payload)
+            batch_msgs = payload["approved_org_messages"]
+            first = batch_msgs[0]
+            return type(
+                "AIRes",
+                (),
+                {
+                    "text": json.dumps(
+                        {
+                            "items": [
+                                {
+                                    "title": f"Deadline from {first['message_id']}",
+                                    "start": None,
+                                    "end": None,
+                                    "deadline": (datetime.now(UTC) + timedelta(days=3)).isoformat(),
+                                    "duration_minutes": 60,
+                                    "priority": "P1",
+                                    "change_kind": "new",
+                                    "source_subject": first["subject"],
+                                    "source_message_id": first["message_id"],
+                                }
+                            ]
+                        }
+                    )
+                },
+            )()
+
+    async def _run() -> None:
+        long_body = "Notice details " + ("X" * 2000)
+        messages = [
+            {
+                "message_id": f"m-{idx}",
+                "sender": "notices@iitm.ac.in",
+                "subject": f"Course Notice {idx}",
+                "body": long_body,
+                "received_at": "Mon, 07 Dec 2026 10:00:00 +0530",
+            }
+            for idx in range(12)
+        ]
+        extracted, filtered_count = await extract_schedule_items_from_org_sources(
+            messages=messages,
+            ics_or_notice_text="",
+            connected_email="student@ds.study.iitm.ac.in",
+            existing_tasks=[],
+            ai_provider=BatchRecordingAI(),  # type: ignore[arg-type]
+        )
+        assert filtered_count == 0
+        # 12 messages chunked in batches of 5 -> 3 AI calls (5, 5, 2)
+        assert len(calls) == 3
+        assert [len(c["approved_org_messages"]) for c in calls] == [5, 5, 2]
+        assert all(
+            len(msg["body"]) <= 900
+            for call in calls
+            for msg in call["approved_org_messages"]
+        )
+        assert len(extracted) == 3
 
     asyncio.run(_run())

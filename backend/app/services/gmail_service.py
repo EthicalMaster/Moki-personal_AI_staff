@@ -7,6 +7,8 @@ import base64
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from email.utils import parseaddr
+import html as html_lib
+import re
 import secrets
 from typing import Any
 from urllib.parse import urlencode
@@ -21,7 +23,7 @@ GOOGLE_OAUTH_TOKEN_URL = "https://oauth2.googleapis.com/token"
 GMAIL_API_BASE_URL = "https://gmail.googleapis.com/gmail/v1/users/me"
 
 DEFAULT_NOTICE_QUERY = (
-    "newer_than:14d ("
+    "newer_than:30d ("
     "deadline OR exam OR assignment OR quiz OR submission OR lab OR lecture OR "
     "schedule OR rescheduled OR postponed OR cancelled OR canceled OR syllabus"
     ")"
@@ -62,32 +64,46 @@ def _decode_base64url(data: str) -> str:
         return ""
 
 
-def _extract_body_from_payload(payload: dict[str, Any]) -> str:
+def _html_to_plain_text(raw_html: str) -> str:
+    cleaned = re.sub(r"(?is)<(script|style)\b[^>]*>.*?</\1>", " ", raw_html)
+    cleaned = re.sub(r"(?i)<(br|p|div|tr|li|h[1-6])\b[^>]*>", "\n", cleaned)
+    cleaned = re.sub(r"<[^>]+>", " ", cleaned)
+    cleaned = html_lib.unescape(cleaned)
+    cleaned = re.sub(r"[ \t\r\f\v]+", " ", cleaned)
+    cleaned = re.sub(r"\n\s*\n+", "\n", cleaned)
+    return cleaned.strip()
+
+
+def _collect_mime_bodies(
+    payload: dict[str, Any],
+    plain_chunks: list[str],
+    html_chunks: list[str],
+) -> None:
+    mime = str(payload.get("mimeType") or "").lower()
     body = payload.get("body")
     if isinstance(body, dict) and isinstance(body.get("data"), str) and body["data"]:
         decoded = _decode_base64url(body["data"])
         if decoded.strip():
-            return decoded
+            if mime == "text/html":
+                html_chunks.append(decoded)
+            elif not mime.startswith("multipart/"):
+                plain_chunks.append(decoded)
 
     parts = payload.get("parts")
     if isinstance(parts, list):
-        plain_chunks: list[str] = []
         for part in parts:
-            if not isinstance(part, dict):
-                continue
-            mime = str(part.get("mimeType") or "").lower()
-            if mime.startswith("multipart/"):
-                nested = _extract_body_from_payload(part)
-                if nested:
-                    plain_chunks.append(nested)
-            elif mime == "text/plain":
-                part_body = part.get("body")
-                if isinstance(part_body, dict) and isinstance(part_body.get("data"), str):
-                    decoded = _decode_base64url(part_body["data"])
-                    if decoded.strip():
-                        plain_chunks.append(decoded)
-        if plain_chunks:
-            return "\n".join(plain_chunks)
+            if isinstance(part, dict):
+                _collect_mime_bodies(part, plain_chunks, html_chunks)
+
+
+def _extract_body_from_payload(payload: dict[str, Any]) -> str:
+    plain_chunks: list[str] = []
+    html_chunks: list[str] = []
+    _collect_mime_bodies(payload, plain_chunks, html_chunks)
+    if plain_chunks:
+        return "\n".join(plain_chunks)
+    if html_chunks:
+        return _html_to_plain_text("\n".join(html_chunks))
     return ""
 
 
@@ -397,7 +413,7 @@ class GmailNoticeService:
                             "thread_id": str(msg_json.get("threadId") or ""),
                             "sender": sender,
                             "subject": subject,
-                            "body": body[:4000],
+                            "body": body[:1600],
                             "received_at": raw_headers.get("date", ""),
                         }
                     )

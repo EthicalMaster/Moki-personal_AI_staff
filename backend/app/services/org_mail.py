@@ -5,10 +5,13 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 import hashlib
 import json
+import logging
 import re
 from typing import Any, Literal
 
 from app.services.ai_provider import AIProviderService
+
+logger = logging.getLogger(__name__)
 
 OrgEmailKind = Literal["student", "organizational"]
 
@@ -526,57 +529,86 @@ async def extract_schedule_items_from_org_sources(
             "If it is only a deadline, leave start/end null and set deadline. "
             "If a notice cancels or reschedules an event, set change_kind='cancelled' or 'updated'. Never invent events."
         )
-        user_prompt = json.dumps(
-            {
-                "approved_org_messages": approved_msgs[:15],
-                "existing_task_titles": [t.get("title") for t in existing_tasks[:20]],
-            },
-            ensure_ascii=False,
-        )
-        try:
-            ai_res = await ai_provider.generate_text(
-                system_prompt=system_prompt,
-                user_prompt=user_prompt,
-                temperature=0.1,
+        candidate_msgs = approved_msgs[:15]
+        existing_titles = [t.get("title") for t in existing_tasks[:20]]
+        seen_keys: set[tuple[str, str]] = {
+            (str(it.get("source_fingerprint") or ""), str(it.get("change_kind") or "new"))
+            for it in extracted
+            if it.get("source_fingerprint")
+        }
+        batch_size = 5
+        for batch_start in range(0, len(candidate_msgs), batch_size):
+            batch = candidate_msgs[batch_start : batch_start + batch_size]
+            compact_batch = [
+                {
+                    "message_id": str(m.get("message_id") or "")[:120],
+                    "sender": str(m.get("sender") or "")[:160],
+                    "subject": str(m.get("subject") or "")[:180],
+                    "received_at": str(m.get("received_at") or "")[:64],
+                    "body": str(m.get("body") or "")[:900],
+                }
+                for m in batch
+            ]
+            user_prompt = json.dumps(
+                {
+                    "approved_org_messages": compact_batch,
+                    "existing_task_titles": existing_titles,
+                },
+                ensure_ascii=False,
             )
-            parsed = _extract_json_array_object(ai_res.text)
-            msg_by_id = {m.get("message_id"): m for m in approved_msgs if m.get("message_id")}
-            for item in parsed.get("items") or []:
-                if not isinstance(item, dict) or not str(item.get("title") or "").strip():
-                    continue
-                msg_id = item.get("source_message_id")
-                src_msg = msg_by_id.get(msg_id) if msg_id else (approved_msgs[0] if approved_msgs else None)
-                sender_val = (src_msg or {}).get("sender") or connected_email
-                subj_val = str(item.get("source_subject") or (src_msg or {}).get("subject") or "Organizational Email")[:120]
-                raw_kind = str(item.get("change_kind") or "").lower()
-                change_kind = (
-                    raw_kind
-                    if raw_kind in ("new", "updated", "cancelled")
-                    else classify_notice_change_kind(f"{subj_val} {item['title']}")
+            try:
+                ai_res = await ai_provider.generate_text(
+                    system_prompt=system_prompt,
+                    user_prompt=user_prompt,
+                    temperature=0.1,
                 )
-                fp = compute_notice_fingerprint(
-                    sender=sender_val,
-                    subject=subj_val,
-                    title=str(item["title"]),
-                    date_hint=str(item.get("start") or item.get("deadline") or ""),
-                    external_message_id=str(msg_id) if msg_id else None,
+                parsed = _extract_json_array_object(ai_res.text)
+                msg_by_id = {m.get("message_id"): m for m in batch if m.get("message_id")}
+                for item in parsed.get("items") or []:
+                    if not isinstance(item, dict) or not str(item.get("title") or "").strip():
+                        continue
+                    msg_id = item.get("source_message_id")
+                    src_msg = msg_by_id.get(msg_id) if msg_id else (batch[0] if batch else None)
+                    sender_val = (src_msg or {}).get("sender") or connected_email
+                    subj_val = str(item.get("source_subject") or (src_msg or {}).get("subject") or "Organizational Email")[:120]
+                    raw_kind = str(item.get("change_kind") or "").lower()
+                    change_kind = (
+                        raw_kind
+                        if raw_kind in ("new", "updated", "cancelled")
+                        else classify_notice_change_kind(f"{subj_val} {item['title']}")
+                    )
+                    fp = compute_notice_fingerprint(
+                        sender=sender_val,
+                        subject=subj_val,
+                        title=str(item["title"]),
+                        date_hint=str(item.get("start") or item.get("deadline") or ""),
+                        external_message_id=str(msg_id) if msg_id else None,
+                    )
+                    dedup_key = (fp, change_kind)
+                    if dedup_key in seen_keys:
+                        continue
+                    seen_keys.add(dedup_key)
+                    extracted.append(
+                        {
+                            "title": str(item["title"]).strip()[:160],
+                            "start": item.get("start"),
+                            "end": item.get("end"),
+                            "deadline": item.get("deadline"),
+                            "duration_minutes": int(item.get("duration_minutes") or 60),
+                            "priority": item.get("priority") if item.get("priority") in ("P0", "P1", "P2") else "P1",
+                            "source_subject": subj_val,
+                            "source_sender": sender_val,
+                            "source_message_id": str(msg_id) if msg_id else None,
+                            "source_fingerprint": fp,
+                            "change_kind": change_kind,
+                        }
+                    )
+            except Exception as exc:
+                logger.warning(
+                    "AI notice extraction failed for batch starting at %d (%s): %s",
+                    batch_start,
+                    type(exc).__name__,
+                    exc,
                 )
-                extracted.append(
-                    {
-                        "title": str(item["title"]).strip()[:160],
-                        "start": item.get("start"),
-                        "end": item.get("end"),
-                        "deadline": item.get("deadline"),
-                        "duration_minutes": int(item.get("duration_minutes") or 60),
-                        "priority": item.get("priority") if item.get("priority") in ("P0", "P1", "P2") else "P1",
-                        "source_subject": subj_val,
-                        "source_sender": sender_val,
-                        "source_message_id": str(msg_id) if msg_id else None,
-                        "source_fingerprint": fp,
-                        "change_kind": change_kind,
-                    }
-                )
-        except Exception:
-            pass
 
     return extracted, filtered_personal_count

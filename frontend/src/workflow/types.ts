@@ -156,6 +156,7 @@ export type SunnyWeeklyPlanResponse = {
     week_end: string
     scheduled_tasks: SunnyScheduledTask[]
     unscheduled_tasks: Array<{ id?: string; title: string; reason: string }>
+    flagged_tasks?: Array<{ task_id?: string; task_title?: string; reason?: string }>
     requires_approval: boolean
     applied: boolean
     source_email?: string | null

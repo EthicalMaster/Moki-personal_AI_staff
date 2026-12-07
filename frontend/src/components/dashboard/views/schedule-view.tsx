@@ -19,11 +19,11 @@ import {
   XCircle,
 } from 'lucide-react'
 import type { Priority, ScheduleEvent } from '@/lib/moki-data'
+import { isLocalDevAuthEnabled } from '@/lib/auth'
 import { cn } from '@/lib/utils'
 import {
   fetchGmailOAuthStatus,
   startGmailOAuthFlow,
-  syncGmailNotices,
   type GmailOAuthStatusResponse,
 } from '@/workflow/client'
 import { useMoki } from '../moki-store'
@@ -107,6 +107,8 @@ function getMonthGrid(anchor: Date) {
 
 export function ScheduleView() {
   const {
+    authUser,
+    authLoading,
     profile,
     tasks,
     routines,
@@ -118,6 +120,7 @@ export function ScheduleView() {
     connectOrgMail,
     disconnectOrgMail,
     proposeFromOrgEmail,
+    syncGmailSchedule,
     addTask,
     addRoutine,
     removeRoutine,
@@ -190,6 +193,11 @@ export function ScheduleView() {
         window.history.replaceState({}, '', `${window.location.pathname}${qs ? `?${qs}` : ''}`)
       }
     }
+    if (authLoading || (!authUser && !isLocalDevAuthEnabled())) {
+      return () => {
+        active = false
+      }
+    }
     void fetchGmailOAuthStatus()
       .then((res) => {
         if (active) setGmailStatus(res)
@@ -200,7 +208,7 @@ export function ScheduleView() {
     return () => {
       active = false
     }
-  }, [connectedOrgEmail])
+  }, [authLoading, authUser, connectedOrgEmail])
 
   const typedDomain = orgEmailInput.includes('@')
     ? orgEmailInput.split('@')[1]?.trim().toLowerCase() ?? ''
@@ -517,10 +525,22 @@ export function ScheduleView() {
                     setGmailBusy(true)
                     setOrgError(null)
                     try {
-                      const res = await syncGmailNotices()
-                      setScanBanner(
-                        `Synced ${res.fetched_notices_count} institutional notice(s) via Gmail read-only OAuth (${res.sync_mode}).`,
-                      )
+                      const res = await syncGmailSchedule()
+                      if (res) {
+                        const scheduledCount = res.proposal?.plan?.scheduled_tasks?.length ?? 0
+                        const flaggedCount = res.proposal?.plan?.flagged_tasks?.length ?? 0
+                        if (res.fetched_notices_count === 0) {
+                          setScanBanner('Checked Gmail: no new institutional notices matched in this sync.')
+                        } else if (scheduledCount > 0 || flaggedCount > 0) {
+                          setScanBanner(
+                            `Synced ${res.fetched_notices_count} notice(s) via Gmail (${res.sync_mode}) and prepared ${scheduledCount} schedule block(s)${flaggedCount > 0 ? ` and ${flaggedCount} review flag(s)` : ''} below.`,
+                          )
+                        } else {
+                          setScanBanner(
+                            `Synced ${res.fetched_notices_count} notice(s) via Gmail (${res.sync_mode}) — ${res.proposal?.polite_message || 'no concrete future deadlines or time slots found.'}`,
+                          )
+                        }
+                      }
                     } catch (err) {
                       setOrgError(err instanceof Error ? err.message : 'Gmail notice sync failed.')
                     } finally {

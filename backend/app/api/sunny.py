@@ -410,9 +410,14 @@ async def sync_gmail_notices(
         messages=notices,
         horizon_days=14,
     )
+    proposal_plan = proposal.get("plan") if isinstance(proposal, dict) else {}
+    extracted_items_count = len((proposal_plan or {}).get("scheduled_tasks", [])) + len(
+        (proposal_plan or {}).get("flagged_tasks", [])
+    )
     return {
         "sync_mode": sync_mode,
         "fetched_notices_count": len(notices),
+        "extracted_items_count": extracted_items_count,
         "last_history_id": updated_perms.gmail_last_history_id,
         "proposal": proposal,
     }

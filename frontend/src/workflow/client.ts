@@ -606,12 +606,15 @@ export async function startGmailOAuthFlow(): Promise<{
   return (await response.json()) as { authorization_url: string; state: string; scope: string }
 }
 
-export async function syncGmailNotices(): Promise<{
+export type GmailNoticeSyncResponse = {
   sync_mode: string
   fetched_notices_count: number
+  extracted_items_count?: number
   last_history_id: string | null
   proposal: SunnyWeeklyPlanResponse
-}> {
+}
+
+export async function syncGmailNotices(): Promise<GmailNoticeSyncResponse> {
   const baseUrl = getApiBaseUrl()
   const authHeaders = getAuthHeaders()
   const response = await fetch(`${baseUrl}/sunny/gmail/sync`, {
@@ -619,12 +622,7 @@ export async function syncGmailNotices(): Promise<{
     headers: { Accept: 'application/json', ...authHeaders },
   })
   if (!response.ok) throw await parseErrorResponse(response)
-  return (await response.json()) as {
-    sync_mode: string
-    fetched_notices_count: number
-    last_history_id: string | null
-    proposal: SunnyWeeklyPlanResponse
-  }
+  return (await response.json()) as GmailNoticeSyncResponse
 }
 
 export async function fetchPushConfig(): Promise<{

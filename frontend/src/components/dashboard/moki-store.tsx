@@ -51,6 +51,7 @@ import {
   startFocusSession,
   streamRunEvents,
   submitOnboardingAnswer,
+  syncGmailNotices,
   unlockCatalogItem,
   unlockSageAgent,
   updateProfile,
@@ -60,6 +61,7 @@ import {
   warmUpBackend,
   WorkflowApiError,
   WorkflowConfigError,
+  type GmailNoticeSyncResponse,
 } from '@/workflow/client'
 import { HELP_TEXT, parseSlashCommand } from '@/workflow/commands'
 import { deriveExecutionTimeline, mapSpecialistToRoleId } from '@/workflow/timeline'
@@ -185,6 +187,7 @@ type MokiState = {
     ics_or_notice_text?: string
     start_date?: string
   }) => Promise<SunnyWeeklyPlanResponse | null>
+  syncGmailSchedule: () => Promise<GmailNoticeSyncResponse | null>
   notifications: NotificationItem[]
   unreadCount: number
   notificationsLoading: boolean
@@ -656,22 +659,7 @@ export function hydrateRunsToMessages(runs: RunSummaryRecord[]): {
 }
 
 export function MokiProvider({ children }: { children: React.ReactNode }) {
-  const [view, setViewState] = useState<View>(() => {
-    if (typeof window === 'undefined') return 'overview'
-    const raw = new URLSearchParams(window.location.search).get('view')
-    if (
-      raw === 'overview' ||
-      raw === 'chat' ||
-      raw === 'tasks' ||
-      raw === 'schedule' ||
-      raw === 'agents' ||
-      raw === 'memory' ||
-      raw === 'activity'
-    ) {
-      return raw
-    }
-    return 'overview'
-  })
+  const [view, setViewState] = useState<View>('overview')
   const [authUser, setAuthUser] = useState<AuthUser | null>(null)
   const [authLoading, setAuthLoading] = useState<boolean>(true)
   const [workspaceUser, setWorkspaceUser] = useState<string>('Workspace')
@@ -889,6 +877,22 @@ export function MokiProvider({ children }: { children: React.ReactNode }) {
       // Non-fatal if backend history endpoint unavailable in local older process.
     } finally {
       setChatHistoryLoading(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    const raw = new URLSearchParams(window.location.search).get('view')
+    if (
+      raw === 'overview' ||
+      raw === 'chat' ||
+      raw === 'tasks' ||
+      raw === 'schedule' ||
+      raw === 'agents' ||
+      raw === 'memory' ||
+      raw === 'activity'
+    ) {
+      setViewState(raw)
     }
   }, [])
 
@@ -1462,6 +1466,22 @@ export function MokiProvider({ children }: { children: React.ReactNode }) {
     [refreshWorkspace, refreshNotifications],
   )
 
+  const syncGmailSchedule = useCallback(async (): Promise<GmailNoticeSyncResponse | null> => {
+    setWeeklyPlanLoading(true)
+    setWorkspaceError(null)
+    try {
+      const res = await syncGmailNotices()
+      setWeeklyPlan(res.proposal)
+      await Promise.all([refreshWorkspace(), refreshNotifications()])
+      return res
+    } catch (err) {
+      setWorkspaceError(formatWorkflowError(err))
+      return null
+    } finally {
+      setWeeklyPlanLoading(false)
+    }
+  }, [refreshWorkspace, refreshNotifications])
+
   const cancelActiveRun = useCallback(
     async (runId: string) => {
       try {
@@ -1973,6 +1993,7 @@ export function MokiProvider({ children }: { children: React.ReactNode }) {
       connectOrgMail,
       disconnectOrgMail,
       proposeFromOrgEmail,
+      syncGmailSchedule,
       notifications,
       unreadCount,
       notificationsLoading,
@@ -2060,6 +2081,7 @@ export function MokiProvider({ children }: { children: React.ReactNode }) {
       connectOrgMail,
       disconnectOrgMail,
       proposeFromOrgEmail,
+      syncGmailSchedule,
       notifications,
       unreadCount,
       notificationsLoading,
