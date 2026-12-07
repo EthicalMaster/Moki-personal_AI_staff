@@ -142,10 +142,15 @@ async def update_profile(
     if payload.agent_preferences is not None:
         updates["agent_preferences"] = payload.agent_preferences
     if payload.integration_permissions is not None:
-        # External OAuth ingestion remains disabled until future OAuth milestone.
-        safe_perms = payload.integration_permissions.model_copy(
-            update={"external_data_access_active": False}
-        )
+        # External OAuth ingestion remains disabled until future OAuth milestone,
+        # while verified institutional/student mail connection metadata is preserved.
+        existing_perms = existing.integration_permissions
+        perm_updates: dict[str, Any] = {"external_data_access_active": False}
+        if not payload.integration_permissions.work_email and existing_perms.work_email:
+            perm_updates["work_email"] = existing_perms.work_email
+            perm_updates["work_email_kind"] = existing_perms.work_email_kind
+            perm_updates["work_email_verified_at"] = existing_perms.work_email_verified_at
+        safe_perms = payload.integration_permissions.model_copy(update=perm_updates)
         updates["integration_permissions"] = safe_perms
 
     updated = existing.model_copy(update=updates)

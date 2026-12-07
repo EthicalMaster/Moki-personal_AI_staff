@@ -349,3 +349,38 @@ def test_supabase_token_verifier_seeds_google_profile_and_auth_me() -> None:
         patched = client.patch("/profile", json={"display_name": "Alex R."}, headers=headers)
         assert patched.status_code == 200
         assert client.get("/profile", headers=headers).json()["profile"]["display_name"] == "Alex R."
+
+
+def test_patch_profile_preserves_connected_work_email_and_keeps_oauth_inactive(
+    test_settings: Settings,
+) -> None:
+    app = create_app(settings=test_settings)
+    uid = "work-email-preserve-user"
+    with TestClient(app) as client:
+        connected = client.post(
+            "/sunny/org-email/connect",
+            json={"email": "26f2001933@ds.study.iitm.ac.in"},
+            headers=auth_headers(uid),
+        )
+        assert connected.status_code == 200
+        assert connected.json()["work_email"] == "26f2001933@ds.study.iitm.ac.in"
+
+        patched = client.patch(
+            "/profile",
+            json={
+                "integration_permissions": {
+                    "proactive_suggestions_approved": True,
+                    "academic_calendar_interest": True,
+                    "gmail_notifications_interest": True,
+                    "google_calendar_interest": True,
+                    "external_data_access_active": True,
+                }
+            },
+            headers=auth_headers(uid),
+        )
+        assert patched.status_code == 200
+        perms = patched.json()["profile"]["integration_permissions"]
+        assert perms["work_email"] == "26f2001933@ds.study.iitm.ac.in"
+        assert perms["work_email_kind"] == "student"
+        assert perms["work_email_verified_at"] is not None
+        assert perms["external_data_access_active"] is False

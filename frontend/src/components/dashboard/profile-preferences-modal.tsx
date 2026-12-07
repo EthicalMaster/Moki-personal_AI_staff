@@ -1,7 +1,7 @@
 'use client'
 
 import { useEffect, useState } from 'react'
-import { Check, Lock, RotateCcw, Save, X } from 'lucide-react'
+import { Calendar, Check, Mail, RotateCcw, Save, ShieldCheck, X } from 'lucide-react'
 import { MokiCompanion, type MokiExpression } from '@/components/moki-companion'
 import type {
   AgentPreferences,
@@ -72,6 +72,7 @@ export function ProfilePreferencesModal() {
     resumeOnboarding,
     onboardingSubmitting,
     mokiCosmetics,
+    setView,
   } = useMoki()
 
   const [displayName, setDisplayName] = useState('')
@@ -133,6 +134,10 @@ export function ProfilePreferencesModal() {
       agent_preferences: updatedPrefs,
       integration_permissions: {
         ...perms,
+        work_email: perms.work_email ?? profile?.integration_permissions?.work_email ?? null,
+        work_email_kind: perms.work_email_kind ?? profile?.integration_permissions?.work_email_kind ?? null,
+        work_email_verified_at:
+          perms.work_email_verified_at ?? profile?.integration_permissions?.work_email_verified_at ?? null,
         external_data_access_active: false,
       },
     })
@@ -610,15 +615,46 @@ export function ProfilePreferencesModal() {
               <section className="rounded-3xl border border-border bg-white p-5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <h3 className="font-serif text-lg text-plum">Integration &amp; Permission Readiness</h3>
-                  <span className="inline-flex items-center gap-1 rounded-full bg-butter/80 px-3 py-1 font-rounded text-xs font-medium text-plum">
-                    <Lock className="size-3" aria-hidden="true" />
-                    External OAuth inactive ({perms.external_data_access_active ? 'active' : 'not connected'})
-                  </span>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {perms.work_email ? (
+                      <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100/90 px-3 py-1 font-rounded text-xs font-medium text-emerald-900">
+                        <Mail className="size-3" aria-hidden="true" />
+                        Connected {perms.work_email_kind === 'student' ? 'student' : 'org'} mail · {perms.work_email}
+                      </span>
+                    ) : (
+                      <span className="inline-flex items-center gap-1 rounded-full bg-ivory px-3 py-1 font-rounded text-xs font-medium text-plum-soft border border-border">
+                        <Mail className="size-3" aria-hidden="true" />
+                        No student / org mail linked yet
+                      </span>
+                    )}
+                    <span
+                      title="Direct Google Workspace inbox polling is off by design so Moki never reads personal Gmail without explicit consent."
+                      className="inline-flex items-center gap-1 rounded-full bg-lavender/40 px-3 py-1 font-rounded text-xs font-medium text-plum"
+                    >
+                      <ShieldCheck className="size-3" aria-hidden="true" />
+                      Direct Google OAuth off (privacy guard)
+                    </span>
+                  </div>
                 </div>
-                <p className="mt-1 text-xs text-plum-soft">
-                  These record what you want Moki ready for. Gmail reading and Google Calendar sync remain disabled
-                  until explicit OAuth connection is added in a future release.
-                </p>
+                <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-xs text-plum-soft">
+                    These preferences tell Moki what you want prepared. Direct third-party Google OAuth inbox polling
+                    stays off by default for privacy (this is intentional, not an error). To plan from academic or work
+                    notices, connect your student or organizational email in{' '}
+                    <span className="font-medium text-plum">My Schedule</span>.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setProfileModalOpen(false)
+                      setView('schedule')
+                    }}
+                    className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-border bg-ivory/70 px-3 py-1 font-rounded text-xs font-medium text-plum transition-colors hover:bg-lavender/30"
+                  >
+                    <Calendar className="size-3" aria-hidden="true" />
+                    {perms.work_email ? 'Manage in My Schedule' : 'Connect in My Schedule'}
+                  </button>
+                </div>
                 <div className="mt-3 grid gap-2.5 sm:grid-cols-2">
                   <label className="flex items-center gap-2.5 rounded-2xl border border-border bg-ivory/50 px-3.5 py-2.5 text-sm text-plum">
                     <input
